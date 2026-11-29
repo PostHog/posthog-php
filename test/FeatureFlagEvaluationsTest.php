@@ -276,6 +276,70 @@ class FeatureFlagEvaluationsTest extends TestCase
         $this->assertTrue($snapshot->only(['beta-ui'])->isEnabled('checkout', true));
     }
 
+    public function testGetAllFlagsAndPayloadsReturnsValuesAndPayloadsFromOneEvaluation(): void
+    {
+        $this->makeClient();
+
+        $result = PostHog::getAllFlagsAndPayloads('user-1');
+
+        $this->assertSame(1, $this->flagsRequestCount());
+        $this->assertSame(true, $result['featureFlags']['simpleFlag']);
+        $this->assertSame(false, $result['featureFlags']['having_fun']);
+        $this->assertSame('variant-value', $result['featureFlags']['multivariate-test']);
+        $this->assertSame(['key' => 'simpleFlag'], $result['featureFlagPayloads']['simpleFlag']);
+        $this->assertSame(123, $result['featureFlagPayloads']['having_fun']);
+        $this->assertSame([1, 2, 3], $result['featureFlagPayloads']['array-payload']);
+        $this->assertSame('some string payload', $result['featureFlagPayloads']['multivariate-simple-test']);
+        // A flag the project configured no payload for stays out of the payload map rather than
+        // carrying null, so the two maps can hold different key sets.
+        $this->assertArrayHasKey('multivariate-test', $result['featureFlags']);
+        $this->assertArrayNotHasKey('multivariate-test', $result['featureFlagPayloads']);
+    }
+
+    public function testGetAllFlagsAndPayloadsIsABulkReadAndFiresNoFlagCalledEvents(): void
+    {
+        $this->makeClient();
+
+        PostHog::getAllFlagsAndPayloads('user-1');
+        PostHog::flush();
+
+        $this->assertSame([], $this->batchRequests());
+    }
+
+    public function testGetAllFlagsAndPayloadsReadsLocalDefinitionPayloads(): void
+    {
+        $definition = self::localFlag('beta-ui');
+        $definition['filters']['payloads'] = ['true' => '{"color": "green"}'];
+        $this->makeLocalClient(self::localDefinitions($definition, self::localFlag('checkout')));
+
+        $result = $this->client->getAllFlagsAndPayloads('user-123', onlyEvaluateLocally: true);
+
+        $this->assertSame(['beta-ui' => true, 'checkout' => true], $result['featureFlags']);
+        $this->assertSame(['beta-ui' => ['color' => 'green']], $result['featureFlagPayloads']);
+    }
+
+    public function testGetAllFlagsAndPayloadsOmitsFlagsLocalEvaluationCouldNotResolve(): void
+    {
+        $this->makeLocalClient(self::localDefinitions(
+            self::localFlag('beta-ui'),
+            self::localFlag('checkout', continuity: true),
+        ));
+
+        $result = $this->client->getAllFlagsAndPayloads('user-123', onlyEvaluateLocally: true);
+
+        $this->assertSame(['beta-ui' => true], $result['featureFlags']);
+        $this->assertSame([], $result['featureFlagPayloads']);
+    }
+
+    public function testGetAllFlagsAndPayloadsIsEmptyWhenNoFlagsAreKnown(): void
+    {
+        $this->makeClient(flagsEndpointResponse: ['flags' => []]);
+
+        $result = PostHog::getAllFlagsAndPayloads('user-1');
+
+        $this->assertSame(['featureFlags' => [], 'featureFlagPayloads' => []], $result);
+    }
+
     public function testUnknownKeyAccessRecordsFlagMissingError(): void
     {
         $this->makeClient();

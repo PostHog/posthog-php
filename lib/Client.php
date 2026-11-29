@@ -1385,6 +1385,45 @@ class Client implements FeatureFlagEvaluationsHost
     }
 
     /**
+     * Get every feature flag value and every flag payload for this distinct id in one evaluation.
+     *
+     * The bulk form of getFeatureFlag() plus getFeatureFlagPayload(): one evaluation returns both
+     * maps, with no per-flag payload lookup and no $feature_flag_called events. Payloads come from
+     * the local definitions when a flag was evaluated locally and from the same /flags response
+     * otherwise. A flag with no payload configured is absent from the payload map, and a flag
+     * neither local nor remote evaluation could resolve contributes to neither map.
+     *
+     * @param string|null $distinctId Defaults to the current request context distinctId, when set.
+     * @param array<string, mixed> $groups Group identifiers for group-based flags.
+     * @param array<string, mixed> $personProperties Person properties to use for flag evaluation.
+     * @param array<string, array<string, mixed>> $groupProperties Group properties to use for flag evaluation.
+     * @param bool $onlyEvaluateLocally Whether to avoid a remote /flags fallback.
+     * @param bool|null $disableGeoip Override GeoIP enrichment; null inherits the client setting.
+     * @param list<string>|null $flagKeys Optional list of flag keys to limit evaluation to.
+     * @return array{featureFlags: array<string, bool|string>, featureFlagPayloads: array<string, mixed>}
+     * @throws Exception
+     */
+    public function getAllFlagsAndPayloads(
+        ?string $distinctId = null,
+        array $groups = array(),
+        array $personProperties = array(),
+        array $groupProperties = array(),
+        bool $onlyEvaluateLocally = false,
+        ?bool $disableGeoip = null,
+        ?array $flagKeys = null
+    ): array {
+        return $this->evaluateFlags(
+            $distinctId,
+            $groups,
+            $personProperties,
+            $groupProperties,
+            $onlyEvaluateLocally,
+            $disableGeoip,
+            $flagKeys
+        )->getAllFlagsAndPayloads();
+    }
+
+    /**
      * Evaluate every feature flag for a distinct id in a single round trip and return a
      * FeatureFlagEvaluations snapshot. When distinctId is omitted, the current request context
      * distinctId is used if available. Reads on the snapshot do not trigger additional /flags

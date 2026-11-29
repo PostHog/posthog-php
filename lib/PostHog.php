@@ -483,6 +483,41 @@ class PostHog
 
 
     /**
+     * Get every feature flag value and every flag payload for a distinct id in one evaluation.
+     *
+     * @param string|null $distinctId Defaults to the current request context distinctId, when set.
+     * @param array<string, mixed> $groups
+     * @param array<string, mixed> $personProperties
+     * @param array<string, array<string, mixed>> $groupProperties
+     * @param bool $onlyEvaluateLocally Whether to avoid a remote /flags fallback.
+     * @param bool|null $disableGeoip Override GeoIP enrichment; null inherits the client setting.
+     * @param list<string>|null $flagKeys Optional list of flag keys to limit evaluation to.
+     * @return array{featureFlags: array<string, bool|string>, featureFlagPayloads: array<string, mixed>}
+     * @throws Exception
+     */
+    public static function getAllFlagsAndPayloads(
+        ?string $distinctId = null,
+        array $groups = array(),
+        array $personProperties = array(),
+        array $groupProperties = array(),
+        bool $onlyEvaluateLocally = false,
+        ?bool $disableGeoip = null,
+        ?array $flagKeys = null
+    ): array {
+        self::checkClient();
+        return self::$client->getAllFlagsAndPayloads(
+            $distinctId,
+            $groups,
+            $personProperties,
+            $groupProperties,
+            $onlyEvaluateLocally,
+            $disableGeoip,
+            $flagKeys
+        );
+    }
+
+
+    /**
      * Fetch all feature flag variants for a distinct id from the remote /flags endpoint.
      *
      * @param string $distinctId The user's distinct ID.

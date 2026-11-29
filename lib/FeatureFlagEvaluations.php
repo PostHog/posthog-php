@@ -122,6 +122,34 @@ class FeatureFlagEvaluations
     }
 
     /**
+     * Returns every flag value and every decoded payload in this snapshot as two maps, without
+     * recording access or firing $feature_flag_called events — this is a bulk read, not a
+     * per-flag exposure.
+     *
+     * Values are variant strings for multivariate flags and booleans otherwise. A flag the
+     * project configured no payload for is absent from the payload map rather than carrying
+     * null, so the two maps can hold different key sets.
+     *
+     * @return array{featureFlags: array<string, bool|string>, featureFlagPayloads: array<string, mixed>}
+     */
+    public function getAllFlagsAndPayloads(): array
+    {
+        $featureFlags = [];
+        $featureFlagPayloads = [];
+        foreach ($this->flags as $key => $record) {
+            $featureFlags[$key] = $record->getValue();
+            if ($record->payload !== null) {
+                $featureFlagPayloads[$key] = $record->payload;
+            }
+        }
+
+        return [
+            'featureFlags' => $featureFlags,
+            'featureFlagPayloads' => $featureFlagPayloads,
+        ];
+    }
+
+    /**
      * Returns a clone of this snapshot containing only flags that were previously accessed via
      * isEnabled() or getFlag(). Order-dependent: if nothing has been accessed yet, the returned
      * snapshot is empty. The method honors its name — pre-access if you want a populated result.
