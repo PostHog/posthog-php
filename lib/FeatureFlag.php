@@ -1684,13 +1684,22 @@ class FeatureFlag
             return null;
         }
 
+        // matchFeatureFlagProperties() keeps no person context for a group flag, so it can't read the
+        // person's enrollment there.
+        if (!$context["hasPerson"]) {
+            throw new InconclusiveMatchException(
+                "Can't read the person's feature enrollment of a group flag without person context",
+                reason: UnresolvedFlagReason::UNSUPPORTED_DEFINITION
+            );
+        }
+
         $enrollmentKey = "\$feature_enrollment/" . ($flag["key"] ?? "");
-        if ($context["hasPerson"] && isset($context["personKnownAbsentKeys"][$enrollmentKey])) {
+        if (isset($context["personKnownAbsentKeys"][$enrollmentKey])) {
             return null;
         }
 
         // Omitted properties don't prove the person has no stored enrollment, so only the flags service knows.
-        if (!$context["hasPerson"] || !array_key_exists($enrollmentKey, $context["personProperties"])) {
+        if (!array_key_exists($enrollmentKey, $context["personProperties"])) {
             throw new InconclusiveMatchException(
                 "Flag has feature enrollment and '{$enrollmentKey}' was not passed",
                 reason: UnresolvedFlagReason::MISSING_CONTEXT

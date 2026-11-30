@@ -10,6 +10,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use PostHog\Client;
 use PostHog\FeatureFlag;
+use PostHog\InconclusiveMatchException;
 use PostHog\UnresolvedFlagReason;
 
 class FeatureFlagEnrollmentTest extends TestCase
@@ -387,5 +388,22 @@ class FeatureFlagEnrollmentTest extends TestCase
 
         $this->assertTrue(FeatureFlag::matchFeatureFlagProperties($flag, 'user-1', [self::ENROLLMENT_KEY => 'true']));
         $this->assertFalse(FeatureFlag::matchFeatureFlagProperties($flag, 'user-1', [self::ENROLLMENT_KEY => null]));
+    }
+
+    public function testMatchFeatureFlagPropertiesCannotReadEnrollmentForAGroupFlag(): void
+    {
+        $flag = self::flag(self::MATCH_EVERYONE, ['aggregation_group_type_index' => 0]);
+
+        try {
+            FeatureFlag::matchFeatureFlagProperties(
+                $flag,
+                'acme',
+                [self::ENROLLMENT_KEY => true],
+                groupTypeMapping: ['0' => 'company']
+            );
+            $this->fail('Expected an inconclusive result');
+        } catch (InconclusiveMatchException $e) {
+            $this->assertSame(UnresolvedFlagReason::UNSUPPORTED_DEFINITION, $e->getReason());
+        }
     }
 }
