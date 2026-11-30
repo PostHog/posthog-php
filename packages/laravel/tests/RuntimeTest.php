@@ -406,6 +406,32 @@ class RuntimeTest extends TestCase
         $this->assertArrayNotHasKey('person_property_keys_known_absent', $bodies[1]);
     }
 
+    public function testEvaluateFlagsForwardsTheDeviceIdAndScopesTheSnapshotByIt(): void
+    {
+        $bodies = [];
+        $http = $this->createMock(HttpClient::class);
+        $http->expects($this->exactly(2))->method('sendRequest')->willReturnCallback(
+            function ($path, $payload) use (&$bodies) {
+                $bodies[] = json_decode($payload, true);
+                return new HttpResponse(json_encode(['flags' => []]), 200);
+            },
+        );
+        $sdk = new Client('project-key', ['consumer' => 'noop'], $http, loadFeatureFlags: false);
+        $manager = $this->app->make(PostHog::class);
+        (new \ReflectionProperty(PostHog::class, 'client'))->setValue($manager, $sdk);
+        $context = $this->app->make(Context::class);
+        $context->begin(['distinctId' => 'user']);
+        try {
+            $device = $manager->evaluateFlags(deviceId: 'device-1');
+            $this->assertSame($device, $manager->evaluateFlags(deviceId: 'device-1'));
+            $this->assertNotSame($device, $manager->evaluateFlags());
+        } finally {
+            $context->end();
+        }
+        $this->assertSame('device-1', $bodies[0]['device_id']);
+        $this->assertArrayNotHasKey('device_id', $bodies[1]);
+    }
+
     public function testEvaluateFlagsRejectsTooManyKnownAbsentKeysWithoutAnIdentity(): void
     {
         $this->expectException(\InvalidArgumentException::class);

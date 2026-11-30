@@ -63,6 +63,7 @@ class PostHogFake extends PostHog
         ?array $flagKeys = null,
         ?array $personPropertyKeysKnownAbsent = null,
         ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): FeatureFlagEvaluations {
         KnownAbsentKeys::assertValid($personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent);
         return $this->flagSnapshot ?? new FeatureFlagEvaluations($distinctId ?? '', [], $groups, $this->client());

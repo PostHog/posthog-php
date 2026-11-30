@@ -268,6 +268,7 @@ class PostHog
      *     See Client::evaluateFlags().
      * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent Group property keys known to be
      *     absent, by group type name. See Client::evaluateFlags().
+     * @param string|null $deviceId Device ID for flags bucketed by device. See Client::evaluateFlags().
      * @return bool|null
      * @throws Exception
      */
@@ -280,7 +281,8 @@ class PostHog
         bool $onlyEvaluateLocally = false,
         bool $sendFeatureFlagEvents = true,
         ?array $personPropertyKeysKnownAbsent = null,
-        ?array $groupPropertyKeysKnownAbsent = null
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null
     ): null | bool {
         self::checkClient();
         return self::$client->isFeatureEnabled(
@@ -292,7 +294,8 @@ class PostHog
             $onlyEvaluateLocally,
             $sendFeatureFlagEvents,
             $personPropertyKeysKnownAbsent,
-            $groupPropertyKeysKnownAbsent
+            $groupPropertyKeysKnownAbsent,
+            $deviceId
         );
     }
 
@@ -312,6 +315,7 @@ class PostHog
      *     See Client::evaluateFlags().
      * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent Group property keys known to be
      *     absent, by group type name. See Client::evaluateFlags().
+     * @param string|null $deviceId Device ID for flags bucketed by device. See Client::evaluateFlags().
      * @return bool|string|null
      * @throws Exception
      */
@@ -324,7 +328,8 @@ class PostHog
         bool $onlyEvaluateLocally = false,
         bool $sendFeatureFlagEvents = true,
         ?array $personPropertyKeysKnownAbsent = null,
-        ?array $groupPropertyKeysKnownAbsent = null
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null
     ): null | bool | string {
         self::checkClient();
         return self::$client->GetFeatureFlag(
@@ -336,7 +341,8 @@ class PostHog
             $onlyEvaluateLocally,
             $sendFeatureFlagEvents,
             $personPropertyKeysKnownAbsent,
-            $groupPropertyKeysKnownAbsent
+            $groupPropertyKeysKnownAbsent,
+            $deviceId
         );
     }
 
@@ -356,6 +362,7 @@ class PostHog
      *     See Client::evaluateFlags().
      * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent Group property keys known to be
      *     absent, by group type name. See Client::evaluateFlags().
+     * @param string|null $deviceId Device ID for flags bucketed by device. See Client::evaluateFlags().
      * @return FeatureFlagResult|null
      * @throws Exception
      */
@@ -368,7 +375,8 @@ class PostHog
         bool $onlyEvaluateLocally = false,
         bool $sendFeatureFlagEvents = true,
         ?array $personPropertyKeysKnownAbsent = null,
-        ?array $groupPropertyKeysKnownAbsent = null
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null
     ): ?FeatureFlagResult {
         self::checkClient();
         return self::$client->getFeatureFlagResult(
@@ -380,7 +388,8 @@ class PostHog
             $onlyEvaluateLocally,
             $sendFeatureFlagEvents,
             $personPropertyKeysKnownAbsent,
-            $groupPropertyKeysKnownAbsent
+            $groupPropertyKeysKnownAbsent,
+            $deviceId
         );
     }
 
@@ -401,6 +410,7 @@ class PostHog
      *     See Client::evaluateFlags().
      * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent Group property keys known to be
      *     absent, by group type name. See Client::evaluateFlags().
+     * @param string|null $deviceId Device ID for flags bucketed by device. See Client::evaluateFlags().
      * @return mixed
      */
     public static function getFeatureFlagPayload(
@@ -411,6 +421,7 @@ class PostHog
         array $groupProperties = array(),
         ?array $personPropertyKeysKnownAbsent = null,
         ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): mixed {
         self::checkClient();
 
@@ -421,7 +432,8 @@ class PostHog
             $personProperties,
             $groupProperties,
             $personPropertyKeysKnownAbsent,
-            $groupPropertyKeysKnownAbsent
+            $groupPropertyKeysKnownAbsent,
+            $deviceId
         );
     }
 
@@ -465,6 +477,7 @@ class PostHog
      *     See Client::evaluateFlags().
      * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent Group property keys known to be
      *     absent, by group type name. See Client::evaluateFlags().
+     * @param string|null $deviceId Device ID for flags bucketed by device. See Client::evaluateFlags().
      * @return FeatureFlagEvaluations
      * @throws Exception
      */
@@ -477,7 +490,8 @@ class PostHog
         ?bool $disableGeoip = null,
         ?array $flagKeys = null,
         ?array $personPropertyKeysKnownAbsent = null,
-        ?array $groupPropertyKeysKnownAbsent = null
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null
     ): FeatureFlagEvaluations {
         self::checkClient();
         return self::$client->evaluateFlags(
@@ -489,7 +503,8 @@ class PostHog
             $disableGeoip,
             $flagKeys,
             $personPropertyKeysKnownAbsent,
-            $groupPropertyKeysKnownAbsent
+            $groupPropertyKeysKnownAbsent,
+            $deviceId
         );
     }
 
@@ -505,6 +520,7 @@ class PostHog
      *     See Client::evaluateFlags().
      * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent Group property keys known to be
      *     absent, by group type name. See Client::evaluateFlags().
+     * @param string|null $deviceId Device ID for flags bucketed by device. See Client::evaluateFlags().
      * @return array<string, bool|string>
      * @throws Exception
      */
@@ -515,7 +531,8 @@ class PostHog
         array $groupProperties = array(),
         bool $onlyEvaluateLocally = false,
         ?array $personPropertyKeysKnownAbsent = null,
-        ?array $groupPropertyKeysKnownAbsent = null
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null
     ): array {
         self::checkClient();
         return self::$client->getAllFlags(
@@ -525,7 +542,8 @@ class PostHog
             $groupProperties,
             $onlyEvaluateLocally,
             $personPropertyKeysKnownAbsent,
-            $groupPropertyKeysKnownAbsent
+            $groupPropertyKeysKnownAbsent,
+            $deviceId
         );
     }
 

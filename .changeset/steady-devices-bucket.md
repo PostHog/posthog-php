@@ -1,0 +1,6 @@
+---
+"posthog-php": minor
+"posthog-laravel": minor
+---
+
+Flag evaluation methods take an optional `deviceId` argument. Local evaluation buckets the person conditions of a flag with `bucketing_identifier: "device_id"` by the device id instead of the distinct id, for rollout, variant and holdout, like the flags service. Without a `deviceId`, a non-empty string `$device_id` person property is used. Group conditions keep bucketing by their group key. Without a device id, a device-bucketed person condition whose outcome depends on the hash, or a holdout above 0%, is inconclusive with reason `missing_context`, so the flag falls back to `/flags` unless only local evaluation is allowed. A non-empty `deviceId` is sent to `/flags` as the top-level `device_id`.
