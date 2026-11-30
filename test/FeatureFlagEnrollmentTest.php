@@ -302,7 +302,10 @@ class FeatureFlagEnrollmentTest extends TestCase
             personPropertyKeysKnownAbsent: [self::ENROLLMENT_KEY]
         );
 
-        $this->assertSame(UnresolvedFlagReason::UNSUPPORTED_DEFINITION, $snapshot->getUnresolvedFlags()['beta-feature']);
+        $this->assertSame(
+            UnresolvedFlagReason::UNSUPPORTED_DEFINITION,
+            $snapshot->getUnresolvedFlags()['beta-feature']
+        );
     }
 
     #[DataProvider('experienceContinuityPropertiesProvider')]
