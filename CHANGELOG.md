@@ -1,3 +1,17 @@
+## 4.28.0
+
+### Minor Changes
+
+- Flag evaluation methods take optional `personPropertyKeysKnownAbsent` and `groupPropertyKeysKnownAbsent` arguments listing property keys known to be absent. Local evaluation resolves a listed key without falling back to `/flags`: `is_not_set`, `is_not` and the `not_*` string operators match, and every other operator doesn't. An operator the SDK doesn't implement locally, such as `icontains_multi` or `between`, and an omitted or null condition value still fall back to `/flags`. A remote request carries the keys. A list over 1000 keys throws `InvalidArgumentException`. Remote `/flags` evaluation honors the keys on PostHog Cloud and on self-hosted PostHog from 2026-11-18 or later; older self-hosted servers ignore them, so their result can differ from local evaluation.
+
+### Patch Changes
+
+- Local evaluation now treats a group key that isn't a non-empty string or a number, such as `''`, `null`, a boolean or an array, as no key for its group type, like the flags service. A condition on that group type is skipped, and the key is never used for bucketing. This also fixes local results without known-absent keys.
+
+- Local evaluation now skips a condition aggregated by a group without a usable key one condition at a time, like the flags service, instead of resolving the whole group flag to `false`. A person condition (`aggregation_group_type_index: null`) in a group flag still runs, also when the flag is a dependency. A group flag with a holdout above 0% and no usable group key is inconclusive with reason `missing_context`, so it falls back to `/flags` unless only local evaluation is allowed.
+
+- Local evaluation now evaluates a flag dependency as if the referenced flag were evaluated directly with the same inputs, with its own aggregation, properties and bucketing identifier. A person flag that depends on a group flag reads the group's properties and hashes the group key. This also fixes local results without known-absent keys.
+
 ## 4.27.2
 
 ### Patch Changes

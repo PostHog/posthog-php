@@ -35,6 +35,10 @@ posthog-laravel@0.5.0:
   dir: packages/laravel
   intents:
     - three-pants-ask
+posthog-laravel@0.6.0:
+  dir: packages/laravel
+  intents:
+    - quiet-keys-vanish
 posthog-php@4.12.1:
   dir: ""
   intents:
@@ -206,3 +210,10 @@ posthog-php@4.27.2:
   dir: ""
   intents:
     - silent-zebras-smell
+posthog-php@4.28.0:
+  dir: ""
+  intents:
+    - blank-keys-skip
+    - group-conditions-skip
+    - quiet-keys-vanish
+    - yummy-friends-stare

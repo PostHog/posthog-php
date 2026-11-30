@@ -15,7 +15,7 @@ use Throwable;
 
 class PostHog
 {
-    public const VERSION = '0.5.4';
+    public const VERSION = '0.6.0';
 
     private ?Client $client = null;
     private ?int $definitionsLoadedAt = null;
