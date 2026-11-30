@@ -815,7 +815,10 @@ class FeatureFlagKnownAbsentTest extends TestCase
     public function testGroupFilterWithoutIndexInPersonConditionIgnoresPersonProperties(): void
     {
         $tierFilter = ['key' => 'tier', 'type' => 'group', 'operator' => 'exact', 'value' => 'gold'];
-        $this->makeClient([self::flag('index-less-in-person', [$tierFilter])], groupTypeMapping: ['0' => 'organization']);
+        $this->makeClient(
+            [self::flag('index-less-in-person', [$tierFilter])],
+            groupTypeMapping: ['0' => 'organization']
+        );
 
         $local = $this->client->evaluateFlags(
             'user-1',
