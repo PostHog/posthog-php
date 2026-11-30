@@ -1816,10 +1816,9 @@ class FeatureFlag
         $holdoutBucketing = $distinctId;
         if (is_null($identityAggregation) && $isDeviceBucketed) {
             // A person flag bucketed by device holds out device ids, so without one membership is unknown.
-            if (
-                is_null($deviceId) &&
-                (FeatureFlag::holdoutPercentage($flagFilters["holdout"] ?? null) ?? 0.0) > 0.0
-            ) {
+            // A full holdout needs no hash, and a 0% holdout excludes no one.
+            $holdoutPercentage = FeatureFlag::holdoutPercentage($flagFilters["holdout"] ?? null) ?? 0.0;
+            if (is_null($deviceId) && $holdoutPercentage > 0.0 && $holdoutPercentage < 100.0) {
                 throw new InconclusiveMatchException(
                     "Can't evaluate the holdout of a device-bucketed flag without a device id",
                     reason: UnresolvedFlagReason::MISSING_CONTEXT
@@ -1900,21 +1899,20 @@ class FeatureFlag
 
                 // Like the flags service, only person conditions bucket by device id. Without one, a
                 // condition the hash can decide is never bucketed by the distinct id instead.
+                // isConditionMatch() reads the filters first and reports a missing device id only when
+                // the hash can still decide the condition.
+                $missingDeviceId = false;
                 if (is_null($effectiveAggregation) && $isDeviceBucketed) {
                     if (!is_null($deviceId)) {
                         $effectiveBucketing = $deviceId;
-                    } elseif (FeatureFlag::conditionNeedsBucketingHash($flag, $condition)) {
-                        $inconclusiveReason = FeatureFlag::pickUnresolvedReason(
-                            $inconclusiveReason,
-                            UnresolvedFlagReason::MISSING_CONTEXT
-                        );
-                        continue;
+                    } else {
+                        $missingDeviceId = FeatureFlag::conditionNeedsBucketingHash($flag, $condition);
                     }
                 }
 
                 $matchResult = FeatureFlag::isConditionMatch(
                     $flag,
-                    $effectiveBucketing,
+                    $missingDeviceId ? null : $effectiveBucketing,
                     $condition,
                     $effectiveProperties,
                     $cohorts,
@@ -1925,6 +1923,15 @@ class FeatureFlag
                     $effectiveKnownAbsentKeys,
                     $context
                 );
+
+                if ($matchResult === ConditionMatch::Match && $missingDeviceId) {
+                    // The filters matched, but the variant hash needs the device id.
+                    $inconclusiveReason = FeatureFlag::pickUnresolvedReason(
+                        $inconclusiveReason,
+                        UnresolvedFlagReason::MISSING_CONTEXT
+                    );
+                    continue;
+                }
 
                 if ($matchResult === ConditionMatch::Match) {
                     $variantOverride = $condition["variant"] ?? null;
@@ -2099,6 +2106,14 @@ class FeatureFlag
             if (is_null($rolloutPercentage)) {
                 return ConditionMatch::Match;
             }
+        }
+
+        if (is_null($distinctId)) {
+            // A device-bucketed condition the hash can decide, without a device id.
+            throw new InconclusiveMatchException(
+                "Can't bucket a device-bucketed condition without a device id",
+                reason: UnresolvedFlagReason::MISSING_CONTEXT
+            );
         }
 
         if (!is_null($rolloutPercentage) && FeatureFlag::hash($featureFlag["key"], $distinctId) > ($rolloutPercentage / 100)) { //phpcs:ignore

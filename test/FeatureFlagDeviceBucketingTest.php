@@ -420,6 +420,53 @@ class FeatureFlagDeviceBucketingTest extends TestCase
         $this->assertSame(['checkout' => UnresolvedFlagReason::MISSING_CONTEXT], $snapshot->getUnresolvedFlags());
     }
 
+    public function testFullHoldoutWithoutADeviceIdHoldsOut(): void
+    {
+        $this->makeClient([self::deviceFlag(
+            [['rollout_percentage' => 100]],
+            ['holdout' => ['id' => 727, 'exclusion_percentage' => 100]]
+        )]);
+
+        $snapshot = $this->evaluateLocally('user-1');
+
+        $this->assertSame('holdout-727', $snapshot->getFlag('checkout'));
+        $this->assertSame([], $snapshot->getUnresolvedFlags());
+    }
+
+    public function testMissingDeviceIdReadsTheConditionFiltersFirst(): void
+    {
+        $this->makeClient([self::deviceFlag([[
+            'properties' => [['key' => 'plan', 'value' => 'pro', 'operator' => 'exact', 'type' => 'person']],
+            'rollout_percentage' => 50,
+        ]])]);
+
+        $excluded = $this->evaluateLocally('user-1', null, ['plan' => 'free']);
+        $this->assertFalse($excluded->getFlag('checkout'));
+        $this->assertSame([], $excluded->getUnresolvedFlags());
+
+        $included = $this->evaluateLocally('user-1', null, ['plan' => 'pro']);
+        $this->assertNull($included->getFlag('checkout'));
+        $this->assertSame(['checkout' => UnresolvedFlagReason::MISSING_CONTEXT], $included->getUnresolvedFlags());
+    }
+
+    public function testMissingDeviceIdKeepsAHigherDefinitionReason(): void
+    {
+        $this->makeClient([self::deviceFlag([[
+            'properties' => [
+                ['key' => 'plan', 'value' => 'pro', 'operator' => 'operator_from_the_future', 'type' => 'person'],
+            ],
+            'rollout_percentage' => 50,
+        ]])]);
+
+        $snapshot = $this->evaluateLocally('user-1', null, ['plan' => 'pro']);
+
+        $this->assertNull($snapshot->getFlag('checkout'));
+        $this->assertSame(
+            ['checkout' => UnresolvedFlagReason::UNSUPPORTED_DEFINITION],
+            $snapshot->getUnresolvedFlags()
+        );
+    }
+
     public function testZeroHoldoutWithoutADeviceIdResolves(): void
     {
         $this->makeClient([self::deviceFlag(
