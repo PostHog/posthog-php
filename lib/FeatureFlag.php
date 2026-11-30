@@ -1305,6 +1305,13 @@ class FeatureFlag
         }
 
         $filterGroupIndex = $property["group_type_index"] ?? null;
+        // The flags service reads no properties for this filter, so its result can differ from any local read.
+        if ($filterType === "group" && is_null($filterGroupIndex) && is_null($identityAggregation)) {
+            throw new InconclusiveMatchException(
+                "Can't match a group filter without a group type index in a person condition",
+                reason: UnresolvedFlagReason::UNSUPPORTED_DEFINITION
+            );
+        }
         if (
             $filterType !== "group" || is_null($filterGroupIndex) ||
             FeatureFlag::aggregationKey($filterGroupIndex) === FeatureFlag::aggregationKey($identityAggregation)

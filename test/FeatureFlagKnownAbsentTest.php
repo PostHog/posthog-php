@@ -812,6 +812,27 @@ class FeatureFlagKnownAbsentTest extends TestCase
         $this->assertSame([], $this->flagsRequestBodies());
     }
 
+    public function testGroupFilterWithoutIndexInPersonConditionIgnoresPersonProperties(): void
+    {
+        $tierFilter = ['key' => 'tier', 'type' => 'group', 'operator' => 'exact', 'value' => 'gold'];
+        $this->makeClient([self::flag('index-less-in-person', [$tierFilter])], groupTypeMapping: ['0' => 'organization']);
+
+        $local = $this->client->evaluateFlags(
+            'user-1',
+            groups: ['organization' => 'org-1'],
+            personProperties: ['tier' => 'gold'],
+            groupProperties: ['organization' => ['tier' => 'gold']],
+            onlyEvaluateLocally: true
+        );
+
+        $this->assertNull($local->getFlag('index-less-in-person'));
+        $this->assertSame(
+            ['index-less-in-person' => UnresolvedFlagReason::UNSUPPORTED_DEFINITION],
+            $local->getUnresolvedFlags()
+        );
+        $this->assertSame([], $this->flagsRequestBodies());
+    }
+
     public static function groupFilterWithoutIndexProvider(): iterable
     {
         yield 'exact' => ['exact', 'enterprise', false];
