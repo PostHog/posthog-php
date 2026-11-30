@@ -718,6 +718,100 @@ class FeatureFlagKnownAbsentTest extends TestCase
         $this->assertSame(['project-in-org' => UnresolvedFlagReason::MISSING_CONTEXT], $local->getUnresolvedFlags());
     }
 
+    public function testPersonCohortLeafInGroupConditionUsesPersonContext(): void
+    {
+        $this->makeClient(
+            [self::flag('cohort-in-group', [['key' => 'id', 'type' => 'cohort', 'value' => 1]], 0)],
+            cohorts: ['1' => ['type' => 'AND', 'values' => [self::personFilter('is_not_set', null, 'tier')]]],
+            groupTypeMapping: ['0' => 'organization']
+        );
+
+        $listed = $this->client->evaluateFlags(
+            'user-1',
+            groups: ['organization' => 'org-1'],
+            groupProperties: ['organization' => []],
+            onlyEvaluateLocally: true,
+            personPropertyKeysKnownAbsent: ['tier']
+        );
+        $this->assertTrue($listed->getFlag('cohort-in-group'));
+        $this->assertSame([], $listed->getUnresolvedFlags());
+
+        $groupValueOnly = $this->client->evaluateFlags(
+            'user-1',
+            groups: ['organization' => 'org-1'],
+            groupProperties: ['organization' => ['tier' => 'gold']],
+            personProperties: ['tier' => 'gold'],
+            onlyEvaluateLocally: true
+        );
+        $this->assertFalse($groupValueOnly->getFlag('cohort-in-group'));
+        $this->assertSame([], $this->flagsRequestBodies());
+    }
+
+    public function testPersonFilterInGroupConditionUsesPersonContext(): void
+    {
+        $this->makeClient(
+            [self::flag('person-in-group', [self::personFilter('is_not_set', null, 'tier')], 0)],
+            groupTypeMapping: ['0' => 'organization']
+        );
+
+        $listed = $this->client->evaluateFlags(
+            'user-1',
+            groups: ['organization' => 'org-1'],
+            groupProperties: ['organization' => ['tier' => 'gold']],
+            onlyEvaluateLocally: true,
+            personPropertyKeysKnownAbsent: ['tier']
+        );
+        $this->assertTrue($listed->getFlag('person-in-group'));
+        $this->assertSame([], $listed->getUnresolvedFlags());
+
+        $supplied = $this->client->evaluateFlags(
+            'user-1',
+            groups: ['organization' => 'org-1'],
+            personProperties: ['tier' => 'gold'],
+            groupProperties: ['organization' => []],
+            onlyEvaluateLocally: true
+        );
+        $this->assertFalse($supplied->getFlag('person-in-group'));
+        $this->assertSame([], $this->flagsRequestBodies());
+    }
+
+    public function testGroupFilterOfAnotherGroupTypeUsesThatGroupTypeContext(): void
+    {
+        $projectFilter = static fn (string $operator, ?string $value): array => [
+            'key' => 'tier', 'type' => 'group', 'group_type_index' => 1, 'operator' => $operator, 'value' => $value,
+        ];
+        $this->makeClient(
+            [
+                self::flag('project-in-org', [$projectFilter('is_not_set', null)], 0),
+                self::flag('project-exact-in-org', [$projectFilter('exact', 'gold')], 0),
+                self::flag('project-in-person', [$projectFilter('is_not_set', null)]),
+            ],
+            groupTypeMapping: ['0' => 'organization', '1' => 'project']
+        );
+
+        $listed = $this->client->evaluateFlags(
+            'user-1',
+            groups: ['organization' => 'org-1', 'project' => 'project-1'],
+            groupProperties: ['organization' => ['tier' => 'gold']],
+            onlyEvaluateLocally: true,
+            groupPropertyKeysKnownAbsent: ['project' => ['tier']]
+        );
+        $this->assertTrue($listed->getFlag('project-in-org'));
+        $this->assertTrue($listed->getFlag('project-in-person'));
+        $this->assertFalse($listed->getFlag('project-exact-in-org'));
+        $this->assertSame([], $listed->getUnresolvedFlags());
+
+        $supplied = $this->client->evaluateFlags(
+            'user-1',
+            groups: ['organization' => 'org-1', 'project' => 'project-1'],
+            groupProperties: ['organization' => [], 'project' => ['tier' => 'gold']],
+            onlyEvaluateLocally: true
+        );
+        $this->assertFalse($supplied->getFlag('project-in-org'));
+        $this->assertTrue($supplied->getFlag('project-exact-in-org'));
+        $this->assertSame([], $this->flagsRequestBodies());
+    }
+
     public static function groupFilterWithoutIndexProvider(): iterable
     {
         yield 'exact' => ['exact', 'enterprise', false];

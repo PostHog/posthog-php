@@ -1280,6 +1280,59 @@ class FeatureFlag
     }
 
     /**
+     * The properties, aggregation and known-absent keys a condition's property filter reads. Like the flags
+     * service, a `person` filter reads the person in a group condition, and a `group` filter whose
+     * `group_type_index` names another group type reads that group type. Any other filter reads the condition's.
+     *
+     * @param array<string, mixed> $property Feature flag property filter.
+     * @param array<string, mixed> $properties Properties of the condition's aggregation.
+     * @param int|string|null $identityAggregation Aggregation of $properties: null for a person.
+     * @param array<string, true> $knownAbsentKeys Keys of $properties known to be absent, as array keys.
+     * @param array<string, mixed> $context See computeFlagInContext().
+     * @return array{0: array<string, mixed>, 1: int|string|null, 2: array<string, true>}
+     * @throws InconclusiveMatchException When the context the filter reads is missing or unknown.
+     */
+    private static function conditionFilterContext(
+        array $property,
+        $properties,
+        $identityAggregation,
+        array $knownAbsentKeys,
+        array $context
+    ): array {
+        $filterType = $property["type"] ?? null;
+        if ($filterType === "person" && !is_null($identityAggregation)) {
+            return [$context["personProperties"], null, $context["personKnownAbsentKeys"]];
+        }
+
+        $filterGroupIndex = $property["group_type_index"] ?? null;
+        if (
+            $filterType !== "group" || is_null($filterGroupIndex) ||
+            FeatureFlag::aggregationKey($filterGroupIndex) === FeatureFlag::aggregationKey($identityAggregation)
+        ) {
+            return [$properties, $identityAggregation, $knownAbsentKeys];
+        }
+
+        $groupName = $context["groupTypeMapping"][FeatureFlag::aggregationKey($filterGroupIndex)] ?? null;
+        if (is_null($groupName)) {
+            throw new InconclusiveMatchException(
+                "Group filter has unknown group type index",
+                reason: UnresolvedFlagReason::UNSUPPORTED_DEFINITION
+            );
+        }
+        $groupListing = $context["groupKnownAbsentKeys"][$groupName] ?? [];
+        if (
+            !FeatureFlag::hasUsableGroupKey($context["groups"], $groupName) ||
+            (!array_key_exists($groupName, $context["groupProperties"]) && $groupListing === [])
+        ) {
+            throw new InconclusiveMatchException(
+                "Can't match a group filter without its group",
+                reason: UnresolvedFlagReason::MISSING_CONTEXT
+            );
+        }
+        return [$context["groupProperties"][$groupName] ?? [], $filterGroupIndex, $groupListing];
+    }
+
+    /**
      * The known-absent keys that apply to a property filter. Person keys apply only to `person` filters and
      * group keys only to `group` filters on their own group type, or without a group type index. A
      * `person_metadata` filter reads a persons-table field, so it, like any other filter type, never resolves
@@ -1856,15 +1909,16 @@ class FeatureFlag
                 $propertyType = $property['type'] ?? null;
                 try {
                     if ($propertyType == 'cohort') {
+                        // Like the flags service, cohort filters read the person whatever the condition aggregates.
                         $matches = FeatureFlag::matchCohortForIdentity(
                             $property,
-                            $properties,
+                            $context["personProperties"],
                             $cohorts,
                             $flagsByKey,
                             $evaluationCache,
                             $propertyMatchingVersion,
-                            $identityAggregation,
-                            $knownAbsentKeys,
+                            null,
+                            $context["personKnownAbsentKeys"],
                             $context
                         );
                     } elseif ($propertyType == 'flag') {
@@ -1878,11 +1932,23 @@ class FeatureFlag
                         );
                     } else {
                         FeatureFlag::assertPropertyFilterTypeSupported($property);
+                        [$filterProperties, $filterAggregation, $filterKnownAbsentKeys] =
+                            FeatureFlag::conditionFilterContext(
+                                $property,
+                                $properties,
+                                $identityAggregation,
+                                $knownAbsentKeys,
+                                $context
+                            );
                         $matches = FeatureFlag::matchProperty(
                             $property,
-                            $properties,
+                            $filterProperties,
                             $propertyMatchingVersion,
-                            FeatureFlag::knownAbsentKeysForFilter($property, $identityAggregation, $knownAbsentKeys)
+                            FeatureFlag::knownAbsentKeysForFilter(
+                                $property,
+                                $filterAggregation,
+                                $filterKnownAbsentKeys
+                            )
                         );
                     }
                 } catch (RequiresServerEvaluationException $e) {
