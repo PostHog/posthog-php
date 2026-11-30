@@ -266,6 +266,45 @@ class FeatureFlagEnrollmentTest extends TestCase
         $this->assertSame(0, $this->flagsRequestCount());
     }
 
+    public function testKnownAbsentEnrollmentKeepsAHigherDefinitionReason(): void
+    {
+        $members = [
+            'id' => 3,
+            'key' => 'members',
+            'active' => true,
+            'filters' => ['groups' => [[
+                'properties' => [['key' => 'id', 'type' => 'cohort', 'value' => 999]],
+                'rollout_percentage' => 100,
+            ]]],
+        ];
+        $this->makeClient([$members, self::flag([
+            [
+                'properties' => [[
+                    'key' => 'members',
+                    'type' => 'flag',
+                    'value' => true,
+                    'operator' => 'flag_evaluates_to',
+                    'dependency_chain' => ['members'],
+                ]],
+                'rollout_percentage' => 100,
+            ],
+            [
+                'properties' => [
+                    ['key' => 'plan', 'type' => 'person', 'value' => 'pro', 'operator' => 'operator_from_the_future'],
+                ],
+                'rollout_percentage' => 100,
+            ],
+        ])]);
+
+        $snapshot = $this->client->evaluateFlags(
+            'user-1',
+            onlyEvaluateLocally: true,
+            personPropertyKeysKnownAbsent: [self::ENROLLMENT_KEY]
+        );
+
+        $this->assertSame(UnresolvedFlagReason::UNSUPPORTED_DEFINITION, $snapshot->getUnresolvedFlags()['beta-feature']);
+    }
+
     #[DataProvider('experienceContinuityPropertiesProvider')]
     public function testExperienceContinuityKeepsPrecedence(array $properties): void
     {
