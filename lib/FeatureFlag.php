@@ -1471,6 +1471,11 @@ class FeatureFlag
             || (!is_null($ownGroupName) && array_key_exists($ownGroupName, $context["groups"]));
         $context["groupKnownAbsentKeys"] = $groupKnownAbsentKeys;
 
+        $enrolled = FeatureFlag::matchFeatureEnrollment($flag, $context);
+        if (!is_null($enrolled)) {
+            return $enrolled;
+        }
+
         return FeatureFlag::matchFeatureFlagPropertiesForIdentity(
             $flag,
             $distinctId,
@@ -1581,6 +1586,11 @@ class FeatureFlag
         $propertyMatchingVersion,
         array $context
     ): bool|string {
+        $enrolled = FeatureFlag::matchFeatureEnrollment($flag, $context);
+        if (!is_null($enrolled)) {
+            return $enrolled;
+        }
+
         $flagAggregation = ($flag["filters"] ?? [])["aggregation_group_type_index"] ?? null;
 
         if (is_null($flagAggregation)) {
@@ -1656,6 +1666,48 @@ class FeatureFlag
             $context["groupKnownAbsentKeys"][$groupName] ?? [],
             $context
         );
+    }
+
+    /**
+     * An early access feature returns the person's enrollment before the holdout and release conditions,
+     * for a group flag too. Like the flags service, only true and "true" mean enrolled; any other supplied
+     * value, null included, means opted out.
+     *
+     * @param array<string, mixed> $context See computeFlagInContext().
+     * @return bool|null Null when the flag has no enrollment, or the enrollment key is listed as known
+     *     absent, so evaluation continues as for a person without the property.
+     * @throws InconclusiveMatchException When the enrollment property was not supplied.
+     */
+    private static function matchFeatureEnrollment(array $flag, array $context): ?bool
+    {
+        if ((($flag["filters"] ?? [])["feature_enrollment"] ?? null) !== true) {
+            return null;
+        }
+
+        // matchFeatureFlagProperties() keeps no person context for a group flag, so it can't read the
+        // person's enrollment there.
+        if (!$context["hasPerson"]) {
+            throw new InconclusiveMatchException(
+                "Can't read the person's feature enrollment of a group flag without person context",
+                reason: UnresolvedFlagReason::UNSUPPORTED_DEFINITION
+            );
+        }
+
+        $enrollmentKey = "\$feature_enrollment/" . ($flag["key"] ?? "");
+        if (isset($context["personKnownAbsentKeys"][$enrollmentKey])) {
+            return null;
+        }
+
+        // Omitted properties don't prove the person has no stored enrollment, so only the flags service knows.
+        if (!array_key_exists($enrollmentKey, $context["personProperties"])) {
+            throw new InconclusiveMatchException(
+                "Flag has feature enrollment and '{$enrollmentKey}' was not passed",
+                reason: UnresolvedFlagReason::MISSING_CONTEXT
+            );
+        }
+
+        $enrollment = $context["personProperties"][$enrollmentKey];
+        return $enrollment === true || $enrollment === "true";
     }
 
     /**
@@ -2453,6 +2505,10 @@ class FeatureFlag
         }
 
         $flagFilters = $flag["filters"] ?? [];
+        // Enrollment decides the flag before its aggregation and release conditions are read.
+        if (($flagFilters["feature_enrollment"] ?? null) === true) {
+            return null;
+        }
         $aggregation = $flagFilters["aggregation_group_type_index"] ?? null;
         if (!is_null($aggregation) && is_null($groupTypeMapping[strval($aggregation)] ?? null)) {
             return UnresolvedFlagReason::UNSUPPORTED_DEFINITION;
