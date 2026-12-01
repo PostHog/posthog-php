@@ -188,13 +188,13 @@ class FeatureFlagDeviceBucketingTest extends TestCase
     }
 
     #[DataProvider('missingDeviceIdProvider')]
-    public function testMissingDeviceIdLeavesAHashDependentPersonConditionUnresolved(
+    public function testMissingDeviceIdLeavesAMatchingPersonConditionUnresolved(
         ?string $deviceId,
         array $personProperties,
+        array $condition,
         array $flagFilters
     ): void {
-        $condition = $flagFilters['condition'] + ['rollout_percentage' => 100];
-        $this->makeClient([self::deviceFlag([$condition], $flagFilters['flag'])]);
+        $this->makeClient([self::deviceFlag([$condition], $flagFilters)]);
 
         $snapshot = $this->evaluateLocally('user-1', $deviceId, $personProperties);
 
@@ -204,54 +204,47 @@ class FeatureFlagDeviceBucketingTest extends TestCase
 
     public static function missingDeviceIdProvider(): iterable
     {
-        $partialRollout = ['condition' => ['rollout_percentage' => 50], 'flag' => []];
-        $splitVariants = ['condition' => [], 'flag' => self::variants(50, 50)];
-        // A variant override that names no variant does not pin the result.
-        $invalidOverride = ['condition' => ['variant' => 'unknown'], 'flag' => self::variants(50, 50)];
-        yield 'no device id, partial rollout' => [null, [], $partialRollout];
-        yield 'empty device id, partial rollout' => ['', [], $partialRollout];
-        yield 'empty device property, partial rollout' => [null, ['$device_id' => ''], $partialRollout];
-        yield 'non-string device property, partial rollout' => [null, ['$device_id' => 42], $partialRollout];
-        yield 'no device id, split variants' => [null, [], $splitVariants];
-        yield 'no device id, invalid variant override' => [null, [], $invalidOverride];
+        $partialRollout = [['rollout_percentage' => 50], []];
+        yield 'no device id, partial rollout' => [null, [], ...$partialRollout];
+        yield 'empty device id, partial rollout' => ['', [], ...$partialRollout];
+        yield 'empty device property, partial rollout' => [null, ['$device_id' => ''], ...$partialRollout];
+        yield 'non-string device property, partial rollout' => [null, ['$device_id' => 42], ...$partialRollout];
+        // Like the spec, a person condition without a device id is inconclusive whatever its rollout,
+        // variants or variant override.
+        yield 'no device id, full rollout' => [null, [], ['rollout_percentage' => 100], []];
+        yield 'no device id, no rollout percentage' => [null, [], [], []];
+        yield 'no device id, split variants' => [null, [], ['rollout_percentage' => 100], self::variants(50, 50)];
+        yield 'no device id, single live variant' => [
+            null,
+            [],
+            ['rollout_percentage' => 100],
+            self::variants(0, 100),
+        ];
+        yield 'no device id, valid variant override' => [
+            null,
+            [],
+            ['rollout_percentage' => 100, 'variant' => 'test'],
+            self::variants(50, 50),
+        ];
+        yield 'no device id, invalid variant override' => [
+            null,
+            [],
+            ['rollout_percentage' => 100, 'variant' => 'unknown'],
+            self::variants(50, 50),
+        ];
     }
 
-    #[DataProvider('hashIndependentConditionProvider')]
-    public function testMissingDeviceIdResolvesAHashIndependentPersonCondition(
-        array $condition,
-        array $flagFilters,
-        $expected
-    ): void {
-        $this->makeClient([self::deviceFlag([$condition], $flagFilters)]);
+    public function testMissingDeviceIdResolvesAFullRolloutPropertyMismatchLocally(): void
+    {
+        $this->makeClient([self::deviceFlag([[
+            'properties' => [['key' => 'plan', 'type' => 'person', 'operator' => 'exact', 'value' => 'pro']],
+            'rollout_percentage' => 100,
+        ]])]);
 
         $snapshot = $this->evaluateLocally('user-1', null, ['plan' => 'free']);
 
-        $this->assertSame($expected, $snapshot->getFlag('checkout'));
+        $this->assertFalse($snapshot->getFlag('checkout'));
         $this->assertSame([], $snapshot->getUnresolvedFlags());
-    }
-
-    public static function hashIndependentConditionProvider(): iterable
-    {
-        yield 'full rollout boolean' => [['rollout_percentage' => 100], [], true];
-        yield 'no rollout percentage' => [[], [], true];
-        yield 'full rollout with a single live variant' => [
-            ['rollout_percentage' => 100],
-            self::variants(0, 100),
-            'test',
-        ];
-        yield 'full rollout with a valid variant override' => [
-            ['rollout_percentage' => 100, 'variant' => 'test'],
-            self::variants(50, 50),
-            'test',
-        ];
-        yield 'full rollout after a property mismatch' => [
-            [
-                'properties' => [['key' => 'plan', 'type' => 'person', 'operator' => 'exact', 'value' => 'pro']],
-                'rollout_percentage' => 100,
-            ],
-            [],
-            false,
-        ];
     }
 
     public function testMissingDeviceIdLetsALaterGroupConditionDecide(): void
@@ -296,6 +289,20 @@ class FeatureFlagDeviceBucketingTest extends TestCase
         $snapshot = $this->evaluateLocally('user-2', null, [], ['company' => 'initech']);
 
         $this->assertTrue($snapshot->getFlag('checkout'));
+    }
+
+    public function testFullRolloutPersonConditionInAGroupFlagNeedsADeviceId(): void
+    {
+        $this->makeClient([self::deviceFlag(
+            [['rollout_percentage' => 100, 'aggregation_group_type_index' => null]],
+            ['aggregation_group_type_index' => 0]
+        )]);
+
+        $this->assertTrue($this->evaluateLocally('user-2', 'device-1')->getFlag('checkout'));
+        $this->assertSame(
+            ['checkout' => UnresolvedFlagReason::MISSING_CONTEXT],
+            $this->evaluateLocally('user-2')->getUnresolvedFlags()
+        );
     }
 
     public function testPersonConditionInAGroupFlagBucketsOnTheDeviceId(): void
@@ -407,11 +414,12 @@ class FeatureFlagDeviceBucketingTest extends TestCase
         $this->assertSame('control', $this->evaluateLocally('user-1', 'user-5')->getFlag('checkout'));
     }
 
-    public function testHoldoutWithoutADeviceIdIsUnresolved(): void
+    #[DataProvider('holdoutWithoutADeviceIdProvider')]
+    public function testHoldoutWithoutADeviceIdIsUnresolved(int $exclusionPercentage): void
     {
         $this->makeClient([self::deviceFlag(
             [['rollout_percentage' => 100]],
-            ['holdout' => ['id' => 727, 'exclusion_percentage' => 20]]
+            ['holdout' => ['id' => 727, 'exclusion_percentage' => $exclusionPercentage]]
         )]);
 
         $snapshot = $this->evaluateLocally('user-1');
@@ -420,17 +428,53 @@ class FeatureFlagDeviceBucketingTest extends TestCase
         $this->assertSame(['checkout' => UnresolvedFlagReason::MISSING_CONTEXT], $snapshot->getUnresolvedFlags());
     }
 
-    public function testFullHoldoutWithoutADeviceIdHoldsOut(): void
+    public static function holdoutWithoutADeviceIdProvider(): iterable
+    {
+        yield 'partial holdout' => [20];
+        yield 'full holdout' => [100];
+    }
+
+    public function testPartialHoldoutWithoutDeviceIdKeepsUnsupportedDefinitionReason(): void
     {
         $this->makeClient([self::deviceFlag(
-            [['rollout_percentage' => 100]],
-            ['holdout' => ['id' => 727, 'exclusion_percentage' => 100]]
+            [[
+                'properties' => [
+                    ['key' => 'plan', 'value' => 'pro', 'operator' => 'operator_from_the_future', 'type' => 'person'],
+                ],
+                'rollout_percentage' => 100,
+            ]],
+            ['holdout' => ['id' => 727, 'exclusion_percentage' => 20]]
         )]);
 
-        $snapshot = $this->evaluateLocally('user-1');
+        $snapshot = $this->evaluateLocally('user-5', null, ['plan' => 'pro']);
 
-        $this->assertSame('holdout-727', $snapshot->getFlag('checkout'));
-        $this->assertSame([], $snapshot->getUnresolvedFlags());
+        $this->assertNull($snapshot->getFlag('checkout'));
+        $this->assertSame(
+            ['checkout' => UnresolvedFlagReason::UNSUPPORTED_DEFINITION],
+            $snapshot->getUnresolvedFlags()
+        );
+    }
+
+    public function testGroupHoldoutWithoutGroupKeyKeepsUnsupportedDefinitionReason(): void
+    {
+        $this->makeClient([self::deviceFlag(
+            [[
+                'properties' => [
+                    ['key' => 'plan', 'value' => 'pro', 'operator' => 'operator_from_the_future', 'type' => 'person'],
+                ],
+                'rollout_percentage' => 100,
+            ]],
+            ['aggregation_group_type_index' => 0, 'holdout' => ['id' => 727, 'exclusion_percentage' => 20]]
+        )]);
+
+        // The groups are known, but none is a company.
+        $snapshot = $this->evaluateLocally('user-5', 'device-1', ['plan' => 'pro'], ['project' => 'p-1']);
+
+        $this->assertNull($snapshot->getFlag('checkout'));
+        $this->assertSame(
+            ['checkout' => UnresolvedFlagReason::UNSUPPORTED_DEFINITION],
+            $snapshot->getUnresolvedFlags()
+        );
     }
 
     public function testMissingDeviceIdReadsTheConditionFiltersFirst(): void
@@ -469,12 +513,16 @@ class FeatureFlagDeviceBucketingTest extends TestCase
 
     public function testZeroHoldoutWithoutADeviceIdResolves(): void
     {
+        // A group condition decides, as a person condition needs the device id.
         $this->makeClient([self::deviceFlag(
-            [['rollout_percentage' => 100]],
+            [['rollout_percentage' => 100, 'aggregation_group_type_index' => 0]],
             ['holdout' => ['id' => 727, 'exclusion_percentage' => 0]]
         )]);
 
-        $this->assertTrue($this->evaluateLocally('user-1')->getFlag('checkout'));
+        $snapshot = $this->evaluateLocally('user-1', null, [], ['company' => 'initech']);
+
+        $this->assertTrue($snapshot->getFlag('checkout'));
+        $this->assertSame([], $snapshot->getUnresolvedFlags());
     }
 
     public function testGroupFlagHoldoutKeepsBucketingOnTheGroupKey(): void
@@ -488,6 +536,23 @@ class FeatureFlagDeviceBucketingTest extends TestCase
         $snapshot = $this->evaluateLocally('user-5', null, [], ['company' => 'user-1']);
 
         $this->assertSame('holdout-727', $snapshot->getFlag('checkout'));
+    }
+
+    public function testZeroVariantOverrideIsReturnedWithADeviceId(): void
+    {
+        $this->makeClient([self::deviceFlag(
+            [['rollout_percentage' => 100, 'variant' => '0']],
+            ['multivariate' => ['variants' => [
+                ['key' => '1', 'rollout_percentage' => 50],
+                ['key' => '0', 'rollout_percentage' => 50],
+            ]]]
+        )]);
+
+        // The variant hash of "device-1" is 0.3460, which selects "1" without the override.
+        $snapshot = $this->evaluateLocally('user-1', 'device-1');
+
+        $this->assertSame('0', $snapshot->getFlag('checkout'));
+        $this->assertSame([], $snapshot->getUnresolvedFlags());
     }
 
     public function testMatchFeatureFlagPropertiesReadsTheDeviceProperty(): void
