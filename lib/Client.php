@@ -1501,10 +1501,12 @@ class Client implements FeatureFlagEvaluationsHost
      *     be absent, by group type name. Keys apply only to `group` filters on their own group type. At
      *     most 1000 keys per group type.
      * @param string|null $deviceId Device ID for flags that bucket by device (`bucketing_identifier`
-     *     "device_id"). Their person conditions hash it instead of the distinct id for rollout, variant and
-     *     holdout. When null or empty, the `$device_id` person property is used if it is a non-empty string.
-     *     Without either, a device-bucketed condition whose outcome depends on the hash can't be evaluated
-     *     locally (reason `missing_context`). A non-empty value is also sent with any /flags request.
+     *     "device_id"). Their person conditions hash it instead of the distinct id for rollout and variant,
+     *     and so does the holdout of a person-level flag. When null or empty, the `$device_id` person
+     *     property is used if it is a non-empty string. Without either, a device-bucketed person condition
+     *     whose filters match can't be evaluated locally (reason `missing_context`), whatever its rollout or
+     *     variants, and neither can a person-level holdout above 0%. A non-empty value is also sent with any
+     *     /flags request.
      * @return FeatureFlagEvaluations
      * @throws InvalidArgumentException When a known-absent list holds more than 1000 keys or a non-string key.
      */
