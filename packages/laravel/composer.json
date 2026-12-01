@@ -59,5 +59,12 @@
     "test": "phpunit"
   },
   "minimum-stability": "dev",
-  "prefer-stable": true
+  "prefer-stable": true,
+  "config": {
+    "policy": {
+      "cooldown": {
+        "period": "7 days"
+      }
+    }
+  }
 }

@@ -46,5 +46,12 @@
 	},
 	"bin": [
 		"bin/posthog"
-	]
+	],
+	"config": {
+		"policy": {
+			"cooldown": {
+				"period": "7 days"
+			}
+		}
+	}
 }
