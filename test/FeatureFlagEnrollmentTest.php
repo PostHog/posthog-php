@@ -241,10 +241,13 @@ class FeatureFlagEnrollmentTest extends TestCase
         $this->assertSame(1, $this->flagsRequestCount());
     }
 
-    #[DataProvider('booleanProvider')]
-    public function testKnownAbsentEnrollmentContinuesThroughTargeting(bool $suppliedValue): void
-    {
-        $this->makeClient([self::flag(self::MATCH_EVERYONE)]);
+    #[DataProvider('knownAbsentOverrideProvider')]
+    public function testKnownAbsentEnrollmentContinuesThroughTargeting(
+        bool $suppliedValue,
+        array $conditions,
+        bool $expected
+    ): void {
+        $this->makeClient([self::flag($conditions)]);
 
         $snapshot = $this->client->evaluateFlags(
             'user-1',
@@ -252,8 +255,14 @@ class FeatureFlagEnrollmentTest extends TestCase
             personPropertyKeysKnownAbsent: [self::ENROLLMENT_KEY]
         );
 
-        $this->assertTrue($snapshot->getFlag('beta-feature'));
+        $this->assertSame($expected, $snapshot->getFlag('beta-feature'));
         $this->assertSame(0, $this->flagsRequestCount());
+    }
+
+    public static function knownAbsentOverrideProvider(): iterable
+    {
+        yield 'supplied true with 0% rollout' => [true, self::MATCH_NOBODY, false];
+        yield 'supplied false with 100% rollout' => [false, self::MATCH_EVERYONE, true];
     }
 
     public function testKnownAbsentEnrollmentReachesHoldout(): void
