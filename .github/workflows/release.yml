@@ -309,7 +309,11 @@ jobs:
           EXPECTED_MANIFEST: ${{ needs.prepare-release-candidate.outputs.manifest-sha256 }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$SOURCE_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$EXPECTED_SOURCE"
+          MAIN_SHA=$(gh api "repos/$SOURCE_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [ "$MAIN_SHA" != "$EXPECTED_SOURCE" ]; then
+            echo "::error::main is at $MAIN_SHA, but this release run was prepared from $EXPECTED_SOURCE. This run is stale. Use the latest release run for main instead of re-running this one."
+            exit 1
+          fi
           bash scripts/check-release-refs.sh
           echo "$EXPECTED_PATCH  $RUNNER_TEMP/candidate/release.patch" | sha256sum --check --strict
           echo "$EXPECTED_ARCHIVE  $RUNNER_TEMP/candidate/package.tar.gz" | sha256sum --check --strict
@@ -373,7 +377,11 @@ jobs:
           EXPECTED_MANIFEST: ${{ needs.prepare-release-candidate.outputs.manifest-sha256 }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$SOURCE_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$EXPECTED_SOURCE"
+          MAIN_SHA=$(gh api "repos/$SOURCE_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [ "$MAIN_SHA" != "$EXPECTED_SOURCE" ]; then
+            echo "::error::main is at $MAIN_SHA, but this release run was prepared from $EXPECTED_SOURCE. This run is stale. Use the latest release run for main instead of re-running this one."
+            exit 1
+          fi
           bash scripts/check-release-refs.sh
           echo "$EXPECTED_PATCH  $RUNNER_TEMP/candidate/release.patch" | sha256sum --check --strict
           echo "$EXPECTED_ARCHIVE  $RUNNER_TEMP/candidate/package.tar.gz" | sha256sum --check --strict
@@ -686,7 +694,11 @@ jobs:
           RESUME_SOURCE_COMMIT: ${{ needs.resume-check.outputs.version-commit }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$SOURCE_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$EXPECTED_MAIN"
+          MAIN_SHA=$(gh api "repos/$SOURCE_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [ "$MAIN_SHA" != "$EXPECTED_MAIN" ]; then
+            echo "::error::main is at $MAIN_SHA, but this release run was prepared from $EXPECTED_MAIN. This run is stale. Use the latest release run for main instead of re-running this one."
+            exit 1
+          fi
           echo "$EXPECTED_PATCH  $RUNNER_TEMP/candidate/release.patch" | sha256sum --check --strict
           echo "$EXPECTED_ARCHIVE  $RUNNER_TEMP/candidate/package.tar.gz" | sha256sum --check --strict
           echo "$EXPECTED_MANIFEST  $RUNNER_TEMP/candidate/candidate.json" | sha256sum --check --strict
