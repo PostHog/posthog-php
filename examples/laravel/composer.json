@@ -57,11 +57,6 @@
         "allow-plugins": {},
         "platform": {
             "php": "8.2.0"
-        },
-        "policy": {
-            "cooldown": {
-                "period": "7 days"
-            }
         }
     }
 }

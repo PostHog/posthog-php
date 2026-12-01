@@ -63,7 +63,10 @@
   "config": {
     "policy": {
       "cooldown": {
-        "period": "7 days"
+        "period": "7 days",
+        "ignore": {
+          "posthog/posthog-php": "Released from this repository and pinned to an exact version right before Laravel release verification."
+        }
       }
     }
   }
