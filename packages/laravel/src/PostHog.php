@@ -152,6 +152,7 @@ class PostHog
         ?array $flagKeys = null,
         ?array $personPropertyKeysKnownAbsent = null,
         ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): FeatureFlagEvaluations {
         KnownAbsentKeys::assertValid($personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent);
         $context = $this->app->make(Context::class);
@@ -161,7 +162,7 @@ class PostHog
         $disableGeoip ??= $this->app['config']->get('posthog.sdk.disableGeoip', true);
         $inputs = [
             $distinctId, $groups, $personProperties, $groupProperties, $onlyEvaluateLocally, $disableGeoip, $flagKeys,
-            $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent,
+            $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent, $deviceId,
         ];
         if (!$this->enabled() || $distinctId === null || $distinctId === '') {
             return new FeatureFlagEvaluations(
@@ -269,10 +270,12 @@ class PostHog
         bool $sendFeatureFlagEvents = true,
         ?array $personPropertyKeysKnownAbsent = null,
         ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): ?bool {
         return $this->callFlagMethod(__FUNCTION__, [
             $key, $distinctId, $groups, $personProperties, $groupProperties,
             $onlyEvaluateLocally, $sendFeatureFlagEvents, $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent,
+            $deviceId,
         ], $distinctId);
     }
 
@@ -287,10 +290,12 @@ class PostHog
         bool $sendFeatureFlagEvents = true,
         ?array $personPropertyKeysKnownAbsent = null,
         ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): bool|string|null {
         return $this->callFlagMethod(__FUNCTION__, [
             $key, $distinctId, $groups, $personProperties, $groupProperties,
             $onlyEvaluateLocally, $sendFeatureFlagEvents, $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent,
+            $deviceId,
         ], $distinctId);
     }
 
@@ -305,10 +310,12 @@ class PostHog
         bool $sendFeatureFlagEvents = true,
         ?array $personPropertyKeysKnownAbsent = null,
         ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): ?FeatureFlagResult {
         return $this->callFlagMethod(__FUNCTION__, [
             $key, $distinctId, $groups, $personProperties, $groupProperties,
             $onlyEvaluateLocally, $sendFeatureFlagEvents, $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent,
+            $deviceId,
         ], $distinctId);
     }
 
@@ -326,10 +333,11 @@ class PostHog
         array $groupProperties = [],
         ?array $personPropertyKeysKnownAbsent = null,
         ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): mixed {
         return $this->callFlagMethod(__FUNCTION__, [
             $key, $distinctId, $groups, $personProperties, $groupProperties,
-            $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent,
+            $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent, $deviceId,
         ], $distinctId);
     }
 
@@ -355,10 +363,11 @@ class PostHog
         bool $onlyEvaluateLocally = false,
         ?array $personPropertyKeysKnownAbsent = null,
         ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): array {
         return $this->callFlagMethod(__FUNCTION__, [
             $distinctId, $groups, $personProperties, $groupProperties, $onlyEvaluateLocally,
-            $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent,
+            $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent, $deviceId,
         ], $distinctId);
     }
 
@@ -374,8 +383,8 @@ class PostHog
 
     private function callFlagMethod(string $method, array $arguments, ?string $distinctId): mixed
     {
-        // Every flag method takes the known-absent lists as its last two arguments.
-        KnownAbsentKeys::assertValid(...array_slice($arguments, -2));
+        // Every flag method takes the known-absent lists, then the device id, as its last arguments.
+        KnownAbsentKeys::assertValid(...array_slice($arguments, -3, 2));
         $data = $this->app->make(Context::class)->data();
         $groupsIndex = $method === 'getAllFlags' ? 1 : 2;
         $arguments[$groupsIndex] = $arguments[$groupsIndex] ?: ($data['groups'] ?? []);

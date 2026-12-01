@@ -432,6 +432,16 @@
                             "default": null,
                             "defaultConstant": null,
                             "hasDefault": true
+                        },
+                        {
+                            "name": "deviceId",
+                            "type": "?string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": true
                         }
                     ]
                 },
@@ -673,6 +683,16 @@
                             "default": null,
                             "defaultConstant": null,
                             "hasDefault": true
+                        },
+                        {
+                            "name": "deviceId",
+                            "type": "?string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": true
                         }
                     ]
                 },
@@ -778,6 +798,16 @@
                             "default": null,
                             "defaultConstant": null,
                             "hasDefault": true
+                        },
+                        {
+                            "name": "deviceId",
+                            "type": "?string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": true
                         }
                     ]
                 },
@@ -850,6 +880,16 @@
                         {
                             "name": "groupPropertyKeysKnownAbsent",
                             "type": "?array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "deviceId",
+                            "type": "?string",
                             "byReference": false,
                             "variadic": false,
                             "optional": true,
@@ -948,6 +988,16 @@
                         {
                             "name": "groupPropertyKeysKnownAbsent",
                             "type": "?array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "deviceId",
+                            "type": "?string",
                             "byReference": false,
                             "variadic": false,
                             "optional": true,
@@ -1107,6 +1157,16 @@
                         {
                             "name": "groupPropertyKeysKnownAbsent",
                             "type": "?array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "deviceId",
+                            "type": "?string",
                             "byReference": false,
                             "variadic": false,
                             "optional": true,
@@ -2998,6 +3058,16 @@
                             "default": null,
                             "defaultConstant": null,
                             "hasDefault": false
+                        },
+                        {
+                            "name": "deviceId",
+                            "type": "?string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": true
                         }
                     ]
                 },
@@ -4898,6 +4968,16 @@
                             "default": null,
                             "defaultConstant": null,
                             "hasDefault": true
+                        },
+                        {
+                            "name": "deviceId",
+                            "type": "?string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": true
                         }
                     ]
                 },
@@ -5005,6 +5085,16 @@
                         {
                             "name": "groupPropertyKeysKnownAbsent",
                             "type": "?array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "deviceId",
+                            "type": "?string",
                             "byReference": false,
                             "variadic": false,
                             "optional": true,
@@ -5123,6 +5213,16 @@
                             "default": null,
                             "defaultConstant": null,
                             "hasDefault": true
+                        },
+                        {
+                            "name": "deviceId",
+                            "type": "?string",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": true
                         }
                     ]
                 },
@@ -5195,6 +5295,16 @@
                         {
                             "name": "groupPropertyKeysKnownAbsent",
                             "type": "?array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "deviceId",
+                            "type": "?string",
                             "byReference": false,
                             "variadic": false,
                             "optional": true,
@@ -5293,6 +5403,16 @@
                         {
                             "name": "groupPropertyKeysKnownAbsent",
                             "type": "?array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "deviceId",
+                            "type": "?string",
                             "byReference": false,
                             "variadic": false,
                             "optional": true,
@@ -5503,6 +5623,16 @@
                         {
                             "name": "groupPropertyKeysKnownAbsent",
                             "type": "?array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": true
+                        },
+                        {
+                            "name": "deviceId",
+                            "type": "?string",
                             "byReference": false,
                             "variadic": false,
                             "optional": true,

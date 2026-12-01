@@ -1507,6 +1507,8 @@ class FeatureFlag
      * @param array<string, true> $personKnownAbsentKeys Person property keys known to be absent, as array keys.
      * @param array<string, array<string, true>> $groupKnownAbsentKeys Group property keys known to be absent,
      *     as array keys, by group type name.
+     * @param string|null $deviceId Device ID for flags bucketed by device; when null or empty, the
+     *     `$device_id` person property is used.
      * @return bool|string False for disabled, true for enabled boolean flags, or variant key.
      * @throws RequiresServerEvaluationException When server-side data is required.
      * @throws InconclusiveMatchException When the flag cannot be evaluated locally.
@@ -1522,7 +1524,8 @@ class FeatureFlag
         array $groupTypeMapping,
         $propertyMatchingVersion,
         array $personKnownAbsentKeys,
-        array $groupKnownAbsentKeys
+        array $groupKnownAbsentKeys,
+        ?string $deviceId = null
     ): bool|string {
         if (!($flag["active"] ?? false)) {
             return false;
@@ -1546,6 +1549,7 @@ class FeatureFlag
                 "hasPerson" => true,
                 "hasGroups" => true,
                 "distinctId" => $distinctId,
+                "deviceId" => FeatureFlag::resolveDeviceId($deviceId, $personProperties),
                 "groups" => $groups,
                 "personProperties" => FeatureFlag::personPropertiesWithDistinctId($personProperties, $distinctId),
                 "groupProperties" => $groupProperties,
@@ -1567,6 +1571,7 @@ class FeatureFlag
      *     hasPerson: bool,
      *     hasGroups: bool,
      *     distinctId: string|null,
+     *     deviceId: string|null,
      *     groups: array<string, mixed>,
      *     personProperties: array<string, mixed>,
      *     groupProperties: array<string, array<string, mixed>>,
@@ -1633,9 +1638,12 @@ class FeatureFlag
             // The flags service buckets a holdout by the flag-level group key, so without one its
             // membership is unknown.
             if ((FeatureFlag::holdoutPercentage(($flag["filters"] ?? [])["holdout"] ?? null) ?? 0.0) > 0.0) {
-                throw new InconclusiveMatchException(
+                throw FeatureFlag::holdoutMissingIdentityException(
                     "Can't evaluate the holdout of a group flag without its group key",
-                    reason: UnresolvedFlagReason::MISSING_CONTEXT
+                    $flag,
+                    $flagsByKey,
+                    $cohorts,
+                    $context
                 );
             }
 
@@ -1723,6 +1731,36 @@ class FeatureFlag
     }
 
     /**
+     * Like the flags service, the device id of an evaluation is the explicit device id when it is a non-empty
+     * string, otherwise the `$device_id` person property when that is a non-empty string.
+     *
+     * @param array<string, mixed> $personProperties
+     */
+    private static function resolveDeviceId(?string $deviceId, array $personProperties): ?string
+    {
+        if (!is_null($deviceId) && $deviceId !== '') {
+            return $deviceId;
+        }
+        $deviceProperty = $personProperties['$device_id'] ?? null;
+        return is_string($deviceProperty) && $deviceProperty !== '' ? $deviceProperty : null;
+    }
+
+    /**
+     * Only the exact `bucketing_identifier` "device_id" buckets a flag's person conditions by device id. Like
+     * other SDKs, the field is read from the flag, or from its filters when the flag doesn't set it.
+     *
+     * @param array<string, mixed> $flag Feature flag definition.
+     */
+    private static function isDeviceBucketed(array $flag): bool
+    {
+        $bucketingIdentifier = $flag["bucketing_identifier"] ?? null;
+        if (is_null($bucketingIdentifier) || $bucketingIdentifier === '') {
+            $bucketingIdentifier = ($flag["filters"] ?? [])["bucketing_identifier"] ?? null;
+        }
+        return $bucketingIdentifier === "device_id";
+    }
+
+    /**
      * The person properties of an evaluation, with the distinct id as the distinct_id property unless one
      * is supplied. Built once per evaluation, so dependencies share the map instead of copying it.
      *
@@ -1749,6 +1787,7 @@ class FeatureFlag
             "hasPerson" => true,
             "hasGroups" => true,
             "distinctId" => $distinctId,
+            "deviceId" => FeatureFlag::resolveDeviceId(null, $personProperties ?? []),
             "groups" => [],
             "personProperties" => FeatureFlag::personPropertiesWithDistinctId($personProperties ?? [], $distinctId),
             "groupProperties" => [],
@@ -1797,11 +1836,32 @@ class FeatureFlag
     ) {
         $flagFilters = $flag["filters"] ?? [];
 
+        $isDeviceBucketed = FeatureFlag::isDeviceBucketed($flag);
+        $deviceId = $context["deviceId"] ?? null;
+
         // Experiment holdouts win over every release condition, variant override, and rollout.
         // Without a group key, computeFlagInContext() already rejected a holdout above 0%.
+        $holdoutBucketing = $distinctId;
+        if (is_null($identityAggregation) && $isDeviceBucketed) {
+            // A person flag bucketed by device holds out device ids, so without one membership is unknown,
+            // as for a group holdout without its group key. A 0% holdout excludes no one.
+            if (
+                is_null($deviceId) &&
+                (FeatureFlag::holdoutPercentage($flagFilters["holdout"] ?? null) ?? 0.0) > 0.0
+            ) {
+                throw FeatureFlag::holdoutMissingIdentityException(
+                    "Can't evaluate the holdout of a device-bucketed flag without a device id",
+                    $flag,
+                    $flagsByKey,
+                    $cohorts,
+                    $context
+                );
+            }
+            $holdoutBucketing = $deviceId ?? $distinctId;
+        }
         $holdoutVariant = is_null($distinctId) && !is_null($identityAggregation)
             ? null
-            : FeatureFlag::matchHoldout($flagFilters["holdout"] ?? null, $distinctId);
+            : FeatureFlag::matchHoldout($flagFilters["holdout"] ?? null, $holdoutBucketing);
         if (!is_null($holdoutVariant)) {
             return $holdoutVariant;
         }
@@ -1870,9 +1930,22 @@ class FeatureFlag
                     $effectiveAggregation = $conditionAggregation;
                 }
 
+                // Like the flags service, only person conditions bucket by device id. Without one, a
+                // person condition is never bucketed by the distinct id instead: whatever its rollout or
+                // variants, it is inconclusive once its filters match. isConditionMatch() reads the
+                // filters first, so a filter mismatch or a higher-precedence filter reason still applies.
+                $missingDeviceId = false;
+                if (is_null($effectiveAggregation) && $isDeviceBucketed) {
+                    if (!is_null($deviceId)) {
+                        $effectiveBucketing = $deviceId;
+                    } else {
+                        $missingDeviceId = true;
+                    }
+                }
+
                 $matchResult = FeatureFlag::isConditionMatch(
                     $flag,
-                    $effectiveBucketing,
+                    $missingDeviceId ? null : $effectiveBucketing,
                     $condition,
                     $effectiveProperties,
                     $cohorts,
@@ -1884,6 +1957,15 @@ class FeatureFlag
                     $context
                 );
 
+                if ($matchResult === ConditionMatch::Match && $missingDeviceId) {
+                    // The filters matched, but the condition needs the device id.
+                    $inconclusiveReason = FeatureFlag::pickUnresolvedReason(
+                        $inconclusiveReason,
+                        UnresolvedFlagReason::MISSING_CONTEXT
+                    );
+                    continue;
+                }
+
                 if ($matchResult === ConditionMatch::Match) {
                     $variantOverride = $condition["variant"] ?? null;
                     $flagVariants = ($flagFilters["multivariate"] ?? [])["variants"] ?? [];
@@ -1891,7 +1973,7 @@ class FeatureFlag
                         return $variant["key"];
                     }, $flagVariants);
 
-                    if ($variantOverride && in_array($variantOverride, $variantKeys)) {
+                    if (!is_null($variantOverride) && in_array($variantOverride, $variantKeys, true)) {
                         return $variantOverride;
                     } else {
                         return FeatureFlag::getMatchingVariant($flag, $effectiveBucketing) ?? true;
@@ -2059,11 +2141,51 @@ class FeatureFlag
             }
         }
 
+        if (is_null($distinctId)) {
+            // A device-bucketed person condition without a device id.
+            throw new InconclusiveMatchException(
+                "Can't bucket a device-bucketed condition without a device id",
+                reason: UnresolvedFlagReason::MISSING_CONTEXT
+            );
+        }
+
         if (!is_null($rolloutPercentage) && FeatureFlag::hash($featureFlag["key"], $distinctId) > ($rolloutPercentage / 100)) { //phpcs:ignore
             return ConditionMatch::OutOfRolloutBound;
         }
 
         return ConditionMatch::Match;
+    }
+
+    /**
+     * The error for a holdout whose identity, a device id or group key, is missing. A cause in the flag's
+     * definition outranks the missing identity.
+     *
+     * @param array<string, mixed> $flag Feature flag definition.
+     * @param array<string, mixed> $context See computeFlagInContext().
+     */
+    private static function holdoutMissingIdentityException(
+        string $message,
+        array $flag,
+        $flagsByKey,
+        $cohorts,
+        array $context
+    ): InconclusiveMatchException {
+        $reason = UnresolvedFlagReason::MISSING_CONTEXT;
+        try {
+            $definitionReason = FeatureFlag::getDefinitionUnresolvedReason(
+                $flag,
+                $flagsByKey ?? [],
+                $cohorts ?? [],
+                $context["groupTypeMapping"]
+            );
+        } catch (\Throwable $lookupError) {
+            // A malformed filter must not stop the server fallback.
+            $definitionReason = null;
+        }
+        if ($definitionReason !== null) {
+            $reason = FeatureFlag::pickUnresolvedReason($reason, $definitionReason);
+        }
+        return new InconclusiveMatchException($message, reason: $reason);
     }
 
     /**

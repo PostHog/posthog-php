@@ -76,6 +76,7 @@ class ApiSurfaceTest extends TestCase
         ];
         $knownAbsent = [
             'personPropertyKeysKnownAbsent' => ['email'], 'groupPropertyKeysKnownAbsent' => ['team' => ['tier']],
+            'deviceId' => 'device-1',
         ];
         $options = ['onlyEvaluateLocally' => true, 'sendFeatureFlagEvents' => false] + $knownAbsent;
         $methods = [
