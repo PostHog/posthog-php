@@ -39,6 +39,10 @@ posthog-laravel@0.6.0:
   dir: packages/laravel
   intents:
     - quiet-keys-vanish
+posthog-laravel@0.7.0:
+  dir: packages/laravel
+  intents:
+    - steady-devices-bucket
 posthog-php@4.12.1:
   dir: ""
   intents:
@@ -217,3 +221,8 @@ posthog-php@4.28.0:
     - group-conditions-skip
     - quiet-keys-vanish
     - yummy-friends-stare
+posthog-php@4.29.0:
+  dir: ""
+  intents:
+    - early-access-enrollment-local
+    - steady-devices-bucket
