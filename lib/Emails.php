@@ -80,7 +80,6 @@ final class Emails
         'capture_engagement',
         'sensitive',
         'tracking',
-        'category',
         'headers',
         'tags',
     ];
@@ -91,9 +90,13 @@ final class Emails
     private const UPLOAD_BYTES_PER_EXTRA_MS = 100;
     private const MESSAGE_LIMIT = '40 MB after Base64 encoding, about 29 MB of files';
     private const HEADER_NAME_PATTERN = "/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/D";
-    private const TEMPLATE_FORM_WHY = "A template made in PostHog sets its own sender, subject, content, category, "
-        . "tracking and sensitive setting, and follows the project's engagement setting.";
+    private const TEMPLATE_FORM_WHY = "A template made in PostHog sets its own sender, subject, content, tracking "
+        . "and sensitive setting, and follows the project's engagement setting.";
     private const CODE_FORM_WHY = 'A send with template_key takes its content from your code.';
+    private const CATEGORY_REFUSED = 'Code-sent emails are transactional only, so a send cannot take category, and no '
+        . 'email was sent.';
+    private const CATEGORY_FIX = 'Send marketing email through a PostHog workflow, which applies its message category '
+        . 'and unsubscribe handling.';
 
     private const SEND_NOT_DONE = 'no email was sent';
     private const GET_NOT_DONE = 'no email status was read';
@@ -169,7 +172,7 @@ final class Emails
      *   sends the content as is without storing it. To send a React email, render it to HTML in your app
      *   first. This form also takes `from` (a verified sender, such as `Acme <hello@example.com>`),
      *   `reply_to`, `cc` and `bcc` (one address or a list; at most 10 for `cc` and `bcc`), `attachments`,
-     *   `sensitive`, `tracking`, `category`, `headers` and `tags`. An empty `reply_to`, `cc`, `bcc`,
+     *   `sensitive`, `tracking`, `headers` and `tags`. An empty `reply_to`, `cc`, `bcc`,
      *   `attachments`, `headers` or `tags` is left out.
      * - `attachments` is a list of at most 10 files, and the email can be at most 40 MB after Base64 encoding, which
      *   leaves about 29 MB for the files. The 40 MB counts the subject and the bodies, and the `html` twice without
@@ -223,20 +226,16 @@ final class Emails
      * `capture_engagement` is deprecated: use `tracking` with `engagement` instead. It still works, but a
      * send can't set both. The client sends `capture_engagement` only when you set it.
      *
+     * `category` is deprecated: code-sent emails are transactional only. A send that sets it throws
+     * `invalid_form` on `category` before any request; send marketing email through a PostHog workflow.
+     * A null `category` counts as left out. The client never sends `category`.
+     *
      * A PostHog version that doesn't take a field yet, such as `cc`, refuses the send with an error that
      * names the field. It never drops the field and sends the rest.
      *
      * Both forms take `to` (one address), `distinct_id` (the recipient's distinct ID in your product;
      * without it, the email's events go to a person whose distinct ID is the address), `idempotency_key`
      * and `max_retries`. A null value counts as left out.
-     *
-     * `category` is the key of one of the project's message categories, such as `newsletter`, for the email
-     * your code rendered. A marketing category skips recipients who opted out of it or of all marketing email,
-     * fills `{{ unsubscribe_url }}` with the recipient's preferences link, and adds List-Unsubscribe headers.
-     * A marketing email can't have `cc` or `bcc` (`marketing_copies_unsupported`), or `attachments` from a
-     * verified sender (`workflow_can_wait`). It can't go out from the PostHog test sender of a project without a
-     * verified sending domain, with or without attachments (`sandbox_fields_unsupported`). A key that names no
-     * category is refused with `category_not_found`. The client sends `category` only when you set it.
      *
      * A send with an idempotency key PostHog already accepted queues nothing and returns the first send's
      * result. Without a key, the client makes a UUID that covers its own retries. Pass a key derived from
@@ -379,6 +378,14 @@ final class Emails
     private function prepareSend(array $email): array
     {
         $email = array_filter($email, static fn($value): bool => $value !== null);
+        if (array_key_exists('category', $email)) {
+            throw new EmailError(
+                'invalid_form',
+                self::CATEGORY_REFUSED,
+                fix: self::CATEGORY_FIX,
+                field: 'category'
+            );
+        }
         $to = $email['to'] ?? null;
         if (!is_string($to) || trim($to) === '') {
             throw self::invalid('invalid_recipient', 'to must be one email address as a nonempty string.', 'to');
@@ -525,12 +532,6 @@ final class Emails
         }
         if ($tracking !== null) {
             $content['tracking'] = $tracking;
-        }
-        if (array_key_exists('category', $email)) {
-            if (!is_string($email['category']) || trim($email['category']) === '') {
-                throw self::invalid('invalid_form', 'category must be a nonempty string.', 'category');
-            }
-            $content['category'] = $email['category'];
         }
         foreach (['headers', 'tags'] as $field) {
             $mapping = $email[$field] ?? [];
