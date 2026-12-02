@@ -80,6 +80,7 @@ final class Emails
         'capture_engagement',
         'sensitive',
         'tracking',
+        'category',
     ];
     private const ATTACHMENT_FIELDS = ['filename', 'content', 'content_type', 'content_id'];
     private const MAX_ATTACHMENTS = 10;
@@ -91,6 +92,10 @@ final class Emails
     private const TEMPLATE_FORM_WHY = "A template made in PostHog sets its own sender, subject, content, tracking "
         . "and sensitive setting, and follows the project's engagement setting.";
     private const CODE_FORM_WHY = 'A send with template_key takes its content from your code.';
+    private const CATEGORY_REFUSED = 'Code-sent emails are transactional only, so a send cannot take category, and no '
+        . 'email was sent.';
+    private const CATEGORY_FIX = 'Send marketing email through a PostHog workflow, which applies its message category '
+        . 'and unsubscribe handling.';
 
     private const SEND_NOT_DONE = 'no email was sent';
     private const GET_NOT_DONE = 'no email status was read';
@@ -200,6 +205,10 @@ final class Emails
      * `capture_engagement` is deprecated: use `tracking` with `engagement` instead. It still works, but a
      * send can't set both. The client sends `capture_engagement` only when you set it.
      *
+     * `category` is deprecated: code-sent emails are transactional only. A send that sets it throws
+     * `invalid_form` on `category` before any request; send marketing email through a PostHog workflow.
+     * A null `category` counts as left out. The client never sends `category`.
+     *
      * A PostHog version that doesn't take a field yet, such as `cc`, refuses the send with an error that
      * names the field. It never drops the field and sends the rest.
      *
@@ -264,7 +273,8 @@ final class Emails
      *     }>|null,
      *     sensitive?: bool|null,
      *     tracking?: bool|array{opens?: bool|null, clicks?: bool|null, engagement?: bool|null}|null,
-     *     capture_engagement?: bool|null
+     *     capture_engagement?: bool|null,
+     *     category?: string|null
      * } $email
      * @return SendEmailResult The queued email. It means PostHog queued the email, not that it was delivered.
      * @throws EmailError PostHog did not queue the email, or the client could not tell whether it did. A
@@ -336,6 +346,14 @@ final class Emails
     private function prepareSend(array $email): array
     {
         $email = array_filter($email, static fn($value): bool => $value !== null);
+        if (array_key_exists('category', $email)) {
+            throw new EmailError(
+                'invalid_form',
+                self::CATEGORY_REFUSED,
+                fix: self::CATEGORY_FIX,
+                field: 'category'
+            );
+        }
         $to = $email['to'] ?? null;
         if (!is_string($to) || trim($to) === '') {
             throw self::invalid('invalid_recipient', 'to must be one email address as a nonempty string.', 'to');

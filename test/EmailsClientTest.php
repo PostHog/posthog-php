@@ -74,6 +74,42 @@ class EmailsClientTest extends TestCase
         ], json_decode($requests[0]['body'], true));
     }
 
+    public function testACategoryIsNeverSentAndASetOneIsRefusedBeforeAnyRequestOverHttp(): void
+    {
+        $this->server = new LocalHttpServer([
+            ['status' => 202, 'body' => '{"message_id":"msg_1"}'],
+        ]);
+        $emails = $this->client()->emails();
+        $email = [
+            'to' => 'user@example.com',
+            'template_key' => 'monthly-news',
+            'subject' => 'This month',
+            'html' => '<p>News</p>',
+        ];
+
+        $emails->send($email + ['category' => null]);
+        try {
+            $emails->send($email + ['category' => 'newsletter']);
+            $this->fail('send() did not throw');
+        } catch (EmailError $error) {
+            $this->assertSame('invalid_form', $error->getErrorCode());
+            $this->assertSame('category', $error->getField());
+            $this->assertNull($error->getStatusCode());
+            $this->assertStringContainsString('transactional only', $error->getMessage());
+            $this->assertStringContainsString('PostHog workflow', (string) $error->getFix());
+            $this->assertStringNotContainsString('Remove', (string) $error->getFix());
+        }
+
+        $requests = $this->server->requests();
+        $this->assertCount(1, $requests);
+        $this->assertSame([
+            'template_key' => 'monthly-news',
+            'subject' => 'This month',
+            'html' => '<p>News</p>',
+            'to' => 'user@example.com',
+        ], json_decode($requests[0]['body'], true));
+    }
+
     public function testAFileIsUploadedWithAPlainPutBeforeTheSendOverHttp(): void
     {
         $file = "%PDF-1.7\n" . str_repeat("0 0 obj << >> endobj\n", 100);

@@ -1031,6 +1031,8 @@ class EmailsTest extends TestCase
             ],
             'tracking with a template' => [$template + ['tracking' => false], 'invalid_form', 'tracking'],
             'sensitive with a template' => [$template + ['sensitive' => true], 'invalid_form', 'sensitive'],
+            'category with a template' => [$template + ['category' => 'newsletter'], 'invalid_form', 'category'],
+            'category on a code send' => [$code + ['category' => 'newsletter'], 'invalid_form', 'category'],
             'unknown option' => [$template + ['headers' => ['X-A' => 'b']], 'invalid_form', 'headers'],
             'cc with a template' => [$template + ['cc' => 'boss@example.com'], 'invalid_form', 'cc'],
             'bcc with a template' => [$template + ['bcc' => ['boss@example.com']], 'invalid_form', 'bcc'],
