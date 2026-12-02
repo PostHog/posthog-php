@@ -15,7 +15,7 @@ use Throwable;
 
 class PostHog
 {
-    public const VERSION = '0.7.3';
+    public const VERSION = '0.8.0';
 
     private ?Client $client = null;
     private ?bool $disabled = null;

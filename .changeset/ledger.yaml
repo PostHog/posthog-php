@@ -43,6 +43,10 @@ posthog-laravel@0.7.0:
   dir: packages/laravel
   intents:
     - steady-devices-bucket
+posthog-laravel@0.8.0:
+  dir: packages/laravel
+  intents:
+    - fifty-numbers-shave
 posthog-php@4.12.1:
   dir: ""
   intents:
@@ -238,3 +242,7 @@ posthog-php@4.31.0:
   dir: ""
   intents:
     - email-headers-tags
+posthog-php@4.32.0:
+  dir: ""
+  intents:
+    - odd-adults-marry

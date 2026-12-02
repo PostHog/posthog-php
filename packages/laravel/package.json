@@ -1,6 +1,6 @@
 {
   "name": "posthog-laravel",
-  "version": "0.7.3",
+  "version": "0.8.0",
   "private": true,
   "dependencies": {
     "posthog-php": "workspace:*"
