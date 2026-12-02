@@ -313,7 +313,7 @@ class EmailsTest extends TestCase
             'distinct_id' => 'user_123',
         ]);
 
-        $this->assertSame([
+        $expected = [
             'template_key' => 'password-reset',
             'subject' => 'Reset your password',
             'html' => '<p>Reset it <a href="https://example.com/r">here</a></p>',
@@ -323,7 +323,36 @@ class EmailsTest extends TestCase
             'category' => 'security',
             'to' => 'user@example.com',
             'distinct_id' => 'user_123',
-        ], $this->body());
+        ];
+        $body = $this->body();
+        ksort($expected);
+        ksort($body);
+        $this->assertSame($expected, $body);
+    }
+
+    public function testARefusedCategoryReachesTheCallerAfterOneRequest(): void
+    {
+        $this->reply([400, json_encode([
+            'type' => 'validation_error',
+            'code' => 'category_not_found',
+            'detail' => 'No message category has this key.',
+            'attr' => 'category',
+        ]), ['HTTP/1.1 400 Bad Request']]);
+
+        $error = $this->sendError([
+            'to' => 'user@example.com',
+            'template_key' => 'monthly-news',
+            'subject' => 'This month',
+            'html' => '<p>News</p>',
+            'category' => 'newsletter',
+        ]);
+
+        $this->assertSame('category_not_found', $error->getErrorCode());
+        $this->assertSame('validation_error', $error->getErrorName());
+        $this->assertSame('category', $error->getField());
+        $this->assertSame(400, $error->getStatusCode());
+        $this->assertCount(1, $this->requests);
+        $this->assertSame('newsletter', $this->body()['category']);
     }
 
     public function testCodeSendKeepsAReplyToListAndCaptureEngagementOff(): void
