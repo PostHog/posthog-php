@@ -1052,6 +1052,7 @@ class EmailsTest extends TestCase
             ],
             'tracking with a template' => [$template + ['tracking' => false], 'invalid_form', 'tracking'],
             'sensitive with a template' => [$template + ['sensitive' => true], 'invalid_form', 'sensitive'],
+            'category with a template' => [$template + ['category' => 'newsletter'], 'invalid_form', 'category'],
             'unknown option' => [$template + ['metadata' => ['a' => 'b']], 'invalid_form', 'metadata'],
             'headers with a template' => [
                 $template + ['headers' => ['X-Entity-Ref-ID' => 'order-1234']],
@@ -1096,6 +1097,8 @@ class EmailsTest extends TestCase
             'headers as a list' => [$code + ['headers' => ['X-Entity-Ref-ID: order-1234']], 'invalid_form', 'headers'],
             'tags as a string' => [$code + ['tags' => 'plan=pro'], 'invalid_form', 'tags'],
             'tags as a list' => [$code + ['tags' => ['plan=pro']], 'invalid_form', 'tags'],
+            'blank category' => [$code + ['category' => ' '], 'invalid_form', 'category'],
+            'category as an array' => [$code + ['category' => ['key' => 'newsletter']], 'invalid_form', 'category'],
             'idempotency key with a space' => [
                 $template + ['idempotency_key' => 'welcome user'],
                 'invalid_idempotency_key',

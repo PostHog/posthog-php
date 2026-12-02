@@ -80,6 +80,7 @@ final class Emails
         'capture_engagement',
         'sensitive',
         'tracking',
+        'category',
         'headers',
         'tags',
     ];
@@ -90,8 +91,8 @@ final class Emails
     private const UPLOAD_BYTES_PER_EXTRA_MS = 100;
     private const MESSAGE_LIMIT = '40 MB after Base64 encoding, about 29 MB of files';
     private const HEADER_NAME_PATTERN = "/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/D";
-    private const TEMPLATE_FORM_WHY = "A template made in PostHog sets its own sender, subject, content, tracking "
-        . "and sensitive setting, and follows the project's engagement setting.";
+    private const TEMPLATE_FORM_WHY = "A template made in PostHog sets its own sender, subject, content, category, "
+        . "tracking and sensitive setting, and follows the project's engagement setting.";
     private const CODE_FORM_WHY = 'A send with template_key takes its content from your code.';
 
     private const SEND_NOT_DONE = 'no email was sent';
@@ -168,8 +169,8 @@ final class Emails
      *   sends the content as is without storing it. To send a React email, render it to HTML in your app
      *   first. This form also takes `from` (a verified sender, such as `Acme <hello@example.com>`),
      *   `reply_to`, `cc` and `bcc` (one address or a list; at most 10 for `cc` and `bcc`), `attachments`,
-     *   `sensitive`, `tracking`, `headers` and `tags`. An empty `reply_to`, `cc`, `bcc`, `attachments`,
-     *   `headers` or `tags` is left out.
+     *   `sensitive`, `tracking`, `category`, `headers` and `tags`. An empty `reply_to`, `cc`, `bcc`,
+     *   `attachments`, `headers` or `tags` is left out.
      * - `attachments` is a list of at most 10 files, and the email can be at most 40 MB after Base64 encoding, which
      *   leaves about 29 MB for the files. The 40 MB counts the subject and the bodies, and the `html` twice without
      *   `text`, since PostHog derives the text from it. Each file is an array with `filename`, `content` (the file's
@@ -200,7 +201,7 @@ final class Emails
      * The client sends `sensitive` and `tracking` only when you set them, and they need a PostHog
      * version that takes them.
      *
-     * `headers` (added in 4.30.0) puts email headers on the email itself, not on the request to PostHog:
+     * `headers` (added in 4.31.0) puts email headers on the email itself, not on the request to PostHog:
      * an array of header names to string values, such as `['X-Entity-Ref-ID' => 'order-1234']`. PostHog
      * takes at most 8: `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id`
      * and any `X-` header, except `X-PostHog-` and `X-SES-` headers. A value is at most 870 ASCII
@@ -208,7 +209,7 @@ final class Emails
      * header PostHog sets itself, such as `List-Unsubscribe` on marketing email, keeps PostHog's value.
      * PostHog refuses any other header with the code `invalid_header`.
      *
-     * `tags` (added in 4.30.0) labels the email's events: an array of tag names to string values, such as
+     * `tags` (added in 4.31.0) labels the email's events: an array of tag names to string values, such as
      * `['plan' => 'pro']`. PostHog takes at most 10. A name is 1 to 64 letters, digits, `_` and `-`,
      * starting with a letter or digit, and a value is 1 to 256 of the same characters. PostHog refuses
      * any other tag with the code `invalid_tag`. The tags come back as `$email_tags` on the
@@ -228,6 +229,14 @@ final class Emails
      * Both forms take `to` (one address), `distinct_id` (the recipient's distinct ID in your product;
      * without it, the email's events go to a person whose distinct ID is the address), `idempotency_key`
      * and `max_retries`. A null value counts as left out.
+     *
+     * `category` is the key of one of the project's message categories, such as `newsletter`, for the email
+     * your code rendered. A marketing category skips recipients who opted out of it or of all marketing email,
+     * fills `{{ unsubscribe_url }}` with the recipient's preferences link, and adds List-Unsubscribe headers.
+     * A marketing email can't have `cc` or `bcc` (`marketing_copies_unsupported`), or `attachments` from a
+     * verified sender (`workflow_can_wait`). It can't go out from the PostHog test sender of a project without a
+     * verified sending domain, with or without attachments (`sandbox_fields_unsupported`). A key that names no
+     * category is refused with `category_not_found`. The client sends `category` only when you set it.
      *
      * A send with an idempotency key PostHog already accepted queues nothing and returns the first send's
      * result. Without a key, the client makes a UUID that covers its own retries. Pass a key derived from
@@ -296,6 +305,7 @@ final class Emails
      *     sensitive?: bool|null,
      *     tracking?: bool|array{opens?: bool|null, clicks?: bool|null, engagement?: bool|null}|null,
      *     capture_engagement?: bool|null,
+     *     category?: string|null,
      *     headers?: array<string, string>|null,
      *     tags?: array<string, string>|null
      * } $email
@@ -515,6 +525,12 @@ final class Emails
         }
         if ($tracking !== null) {
             $content['tracking'] = $tracking;
+        }
+        if (array_key_exists('category', $email)) {
+            if (!is_string($email['category']) || trim($email['category']) === '') {
+                throw self::invalid('invalid_form', 'category must be a nonempty string.', 'category');
+            }
+            $content['category'] = $email['category'];
         }
         foreach (['headers', 'tags'] as $field) {
             $mapping = $email[$field] ?? [];
