@@ -105,6 +105,7 @@ class EmailsClientTest extends TestCase
         return [
             'a code send' => [$code + ['html' => '<p>News</p>', 'category' => 'newsletter']],
             'an empty category' => [$code + ['html' => '<p>News</p>', 'category' => '']],
+            'a false category' => [$code + ['html' => '<p>News</p>', 'category' => false]],
             'a code send with a file' => [$code + [
                 'text' => 'News',
                 'attachments' => [['filename' => 'news.txt', 'content' => 'News']],
