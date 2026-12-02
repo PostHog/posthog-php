@@ -226,3 +226,7 @@ posthog-php@4.29.0:
   intents:
     - early-access-enrollment-local
     - steady-devices-bucket
+posthog-php@4.30.0:
+  dir: ""
+  intents:
+    - emails-send-category
