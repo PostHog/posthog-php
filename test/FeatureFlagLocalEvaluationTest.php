@@ -5534,6 +5534,20 @@ class FeatureFlagLocalEvaluationTest extends TestCase
         return ['key' => 'id', 'type' => 'cohort', 'value' => 999];
     }
 
+    private static function staticCohortFlag(): array
+    {
+        return [
+            'key' => 'static-cohort-flag',
+            'active' => true,
+            'filters' => ['groups' => [['properties' => [self::staticCohortFilter()], 'rollout_percentage' => 100]]],
+        ];
+    }
+
+    private static function indexLessGroupFilter(): array
+    {
+        return ['key' => 'tier', 'type' => 'group', 'operator' => 'exact', 'value' => 'enterprise'];
+    }
+
     public function testInconclusiveExceptionsDefaultToUnsupportedDefinition(): void
     {
         $this->assertSame(
@@ -5723,6 +5737,7 @@ class FeatureFlagLocalEvaluationTest extends TestCase
                 'active' => true,
                 'ensure_experience_continuity' => true,
             ],
+            'static-cohort-flag' => self::staticCohortFlag(),
         ];
 
         $this->assertSame(
@@ -5748,6 +5763,7 @@ class FeatureFlagLocalEvaluationTest extends TestCase
         ];
         $unresolvedDependency = $dependsOn(['continuity-flag']);
         $missingDependency = $dependsOn(['gone']);
+        $dependsOnStaticCohortFlag = $dependsOn(['static-cohort-flag']);
 
         yield 'missing property then unknown operator' => [
             [[$missing, $unknownOperator]],
@@ -5789,6 +5805,43 @@ class FeatureFlagLocalEvaluationTest extends TestCase
             [[self::staticCohortFilter(), $missing]],
             UnresolvedFlagReason::UNSUPPORTED_DEFINITION,
         ];
+        yield 'index-less group filter then dependency on a static cohort flag' => [
+            [[self::indexLessGroupFilter()], [$dependsOnStaticCohortFlag]],
+            UnresolvedFlagReason::UNSUPPORTED_DEFINITION,
+        ];
+        yield 'dependency on a static cohort flag then index-less group filter' => [
+            [[$dependsOnStaticCohortFlag], [self::indexLessGroupFilter()]],
+            UnresolvedFlagReason::UNSUPPORTED_DEFINITION,
+        ];
+        yield 'index-less group filter after a non-matching filter then dependency on a static cohort flag' => [
+            [[self::filter('exact', 'other', 'email'), self::indexLessGroupFilter()], [$dependsOnStaticCohortFlag]],
+            UnresolvedFlagReason::UNSUPPORTED_DEFINITION,
+        ];
+    }
+
+    public function testIndexLessGroupFilterInGroupConditionKeepsStaticCohortDependencyReason(): void
+    {
+        $flag = self::flagWithConditions([[
+            'key' => 'static-cohort-flag', 'type' => 'flag', 'operator' => 'flag_evaluates_to', 'value' => true,
+            'dependency_chain' => ['static-cohort-flag'],
+        ]], [self::indexLessGroupFilter()]);
+        $flag['filters']['groups'][1]['aggregation_group_type_index'] = 0;
+        $flagsByKey = ['static-cohort-flag' => self::staticCohortFlag()];
+
+        $this->assertSame(
+            UnresolvedFlagReason::UNRESOLVED_DEPENDENCY,
+            self::reasonOf(fn() => FeatureFlag::matchFeatureFlagProperties(
+                $flag,
+                'user',
+                ['email' => 'a'],
+                [],
+                $flagsByKey,
+                [],
+                ['company' => 'acme'],
+                ['company' => ['tier' => 'enterprise']],
+                ['0' => 'company']
+            ))
+        );
     }
 
     public function testCohortGroupKeepsHighestPrecedenceReason(): void
@@ -5884,6 +5937,12 @@ class FeatureFlagLocalEvaluationTest extends TestCase
         $inactive['active'] = false;
         $unknownGroupType = self::flagWithConditions([]);
         $unknownGroupType['filters']['aggregation_group_type_index'] = 5;
+        $indexLessInGroupFlag = self::flagWithConditions([self::indexLessGroupFilter()]);
+        $indexLessInGroupFlag['filters']['aggregation_group_type_index'] = 0;
+        $indexLessInPersonConditionOfGroupFlag = $indexLessInGroupFlag;
+        $indexLessInPersonConditionOfGroupFlag['filters']['groups'][0]['aggregation_group_type_index'] = null;
+        $indexLessInGroupConditionOfPersonFlag = self::flagWithConditions([self::indexLessGroupFilter()]);
+        $indexLessInGroupConditionOfPersonFlag['filters']['groups'][0]['aggregation_group_type_index'] = 0;
 
         yield 'experience continuity' => [$continuity, UnresolvedFlagReason::EXPERIENCE_CONTINUITY];
         yield 'inactive with experience continuity' => [$inactive, null];
@@ -5904,6 +5963,16 @@ class FeatureFlagLocalEvaluationTest extends TestCase
         yield 'dependency on an experience continuity flag' => [self::flagWithConditions([$dependency(['continuity-flag'])]), null];
         yield 'loaded dependency' => [self::flagWithConditions([$dependency(['loaded-flag'])]), null];
         yield 'person property' => [self::flagWithConditions([self::filter('exact', 'pro', 'plan')]), null];
+        yield 'index-less group filter in a person flag' => [
+            self::flagWithConditions([self::indexLessGroupFilter()]),
+            UnresolvedFlagReason::UNSUPPORTED_DEFINITION,
+        ];
+        yield 'index-less group filter in a person condition of a group flag' => [
+            $indexLessInPersonConditionOfGroupFlag,
+            UnresolvedFlagReason::UNSUPPORTED_DEFINITION,
+        ];
+        yield 'index-less group filter in a group flag' => [$indexLessInGroupFlag, null];
+        yield 'index-less group filter in a group condition of a person flag' => [$indexLessInGroupConditionOfPersonFlag, null];
     }
 
     // ==================== Unresolvable Flag Warning Tests ====================
@@ -6022,6 +6091,27 @@ class FeatureFlagLocalEvaluationTest extends TestCase
             . 'missing-dependency, circular-dependency.',
             $errorMessages[1]
         );
+    }
+
+    public function testIndexLessGroupFilterInPersonConditionLogsUnsupportedDefinitionWarning(): void
+    {
+        $flag = fn(string $key, ?int $aggregation) => [
+            'id' => 1,
+            'key' => $key,
+            'active' => true,
+            'filters' => ['groups' => [[
+                'aggregation_group_type_index' => $aggregation,
+                'properties' => [self::indexLessGroupFilter()],
+                'rollout_percentage' => 100,
+            ]]],
+        ];
+        $definitions = self::definitionsResponse($flag('index-less-person', null), $flag('index-less-group', 0));
+        $definitions['group_type_mapping'] = ['0' => 'company'];
+
+        $this->loadDefinitionsInOrder([['response' => $definitions]]);
+
+        $this->assertCount(1, self::warningsNaming('index-less-person', UnresolvedFlagReason::UNSUPPORTED_DEFINITION));
+        $this->assertSame([], self::warningsNaming('index-less-group', UnresolvedFlagReason::UNSUPPORTED_DEFINITION));
     }
 
     public function testFlagThatReturnsAfterRemovalLogsWarningAgain(): void
