@@ -309,50 +309,19 @@ class EmailsTest extends TestCase
             'text' => 'Reset it here: https://example.com/r',
             'from' => 'Acme <security@example.com>',
             'reply_to' => 'help@example.com',
-            'category' => 'security',
             'distinct_id' => 'user_123',
         ]);
 
-        $expected = [
+        $this->assertSame([
             'template_key' => 'password-reset',
             'subject' => 'Reset your password',
             'html' => '<p>Reset it <a href="https://example.com/r">here</a></p>',
             'text' => 'Reset it here: https://example.com/r',
             'from' => 'Acme <security@example.com>',
             'reply_to' => ['help@example.com'],
-            'category' => 'security',
             'to' => 'user@example.com',
             'distinct_id' => 'user_123',
-        ];
-        $body = $this->body();
-        ksort($expected);
-        ksort($body);
-        $this->assertSame($expected, $body);
-    }
-
-    public function testARefusedCategoryReachesTheCallerAfterOneRequest(): void
-    {
-        $this->reply([400, json_encode([
-            'type' => 'invalid_request',
-            'code' => 'category_not_found',
-            'detail' => 'No message category has this key.',
-            'attr' => 'category',
-        ]), ['HTTP/1.1 400 Bad Request']]);
-
-        $error = $this->sendError([
-            'to' => 'user@example.com',
-            'template_key' => 'monthly-news',
-            'subject' => 'This month',
-            'html' => '<p>News</p>',
-            'category' => 'newsletter',
-        ]);
-
-        $this->assertSame('category_not_found', $error->getErrorCode());
-        $this->assertSame('validation_error', $error->getErrorName());
-        $this->assertSame('category', $error->getField());
-        $this->assertSame(400, $error->getStatusCode());
-        $this->assertCount(1, $this->requests);
-        $this->assertSame('newsletter', $this->body()['category']);
+        ], $this->body());
     }
 
     public function testCodeSendKeepsAReplyToListAndCaptureEngagementOff(): void
@@ -434,22 +403,17 @@ class EmailsTest extends TestCase
             'attachments' => null,
             'capture_engagement' => null,
             'sensitive' => null,
-            'category' => null,
             'distinct_id' => null,
             'idempotency_key' => null,
             'template_id' => null,
         ]);
 
-        $expected = [
+        $this->assertSame([
             'template_key' => 'receipt',
             'subject' => 'Your receipt',
             'html' => '<p>Thanks!</p>',
             'to' => 'user@example.com',
-        ];
-        $body = $this->body();
-        ksort($expected);
-        ksort($body);
-        $this->assertSame($expected, $body);
+        ], $this->body());
     }
 
     private const UPLOAD_URL = 'https://us.posthog.com/api/messaging/attachments/uploads/';
