@@ -130,6 +130,7 @@ class EmailsClientTest extends TestCase
             $this->fail('send() did not throw');
         } catch (EmailError $error) {
             $this->assertSame('invalid_form', $error->getErrorCode());
+            $this->assertSame('validation_error', $error->getErrorName());
             $this->assertSame('category', $error->getField());
             $this->assertNull($error->getStatusCode());
             $this->assertStringContainsString('transactional only', $error->getMessage());
