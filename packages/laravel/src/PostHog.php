@@ -43,6 +43,10 @@ class PostHog
         $this->applyDisabled($disabled);
     }
 
+    /**
+     * Also true when `posthog.enabled` is false or there is no project token, which setDisabled(false)
+     * can't change.
+     */
     public function isDisabled(): bool
     {
         return !$this->enabled();
@@ -78,7 +82,8 @@ class PostHog
         return $this->disabled ?? (bool) $this->app['config']->get('posthog.sdk.disabled', false);
     }
 
-    private function configured(): bool
+    /** @internal Whether `posthog.enabled` is on and a project token is set, ignoring the runtime switch. */
+    public function configured(): bool
     {
         return (bool) $this->app['config']->get('posthog.enabled', true)
             && ProjectToken::fromConfig($this->app['config']->get('posthog', [])) !== null;
@@ -220,8 +225,9 @@ class PostHog
             $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent, $deviceId,
         ];
         if (!$this->enabled() || $distinctId === null || $distinctId === '') {
+            // A disabled snapshot is bound to '' so its reads never report, even after re-enabling.
             return new FeatureFlagEvaluations(
-                $distinctId ?? '',
+                $this->enabled() ? $distinctId ?? '' : '',
                 [],
                 $groups,
                 $this->client(),

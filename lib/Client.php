@@ -508,8 +508,9 @@ class Client implements FeatureFlagEvaluationsHost
      * Transactional email: send one email from a template made in PostHog or from content your code
      * rendered, and read the status of an email it sent. Needs a Project Secret API Key (`phs_...`) as
      * $secretKey. A client on PostHog Cloud sends to its region's app host. For any other host, such as a
-     * reverse proxy, set the `app_host` option. A client without a project API key sends no email and
-     * throws EmailError with the code `client_disabled`.
+     * reverse proxy, set the `app_host` option. A disabled client (built with the `disabled` option,
+     * turned off with setDisabled(true), or without a project API key) sends no email and throws
+     * EmailError with the code `client_disabled`.
      *
      * The client captures no event for a send. The send and its engagement events come from PostHog.
      */
@@ -1602,7 +1603,12 @@ class Client implements FeatureFlagEvaluationsHost
             );
         }
 
-        if ($flagKeys === [] || $this->isDisabled()) {
+        if ($this->isDisabled()) {
+            // Bound to '' so reads never report $feature_flag_called, even after re-enabling.
+            return new FeatureFlagEvaluations('', [], $groups, $host, disableGeoip: $disableGeoip);
+        }
+
+        if ($flagKeys === []) {
             return new FeatureFlagEvaluations(
                 $distinctId,
                 [],

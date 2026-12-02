@@ -176,6 +176,18 @@ class DisabledClientTest extends TestCase
         self::assertSame(['$feature_flag_called'], array_column($this->deliveredEvents(), 'event'));
     }
 
+    public function testSnapshotTakenWhileDisabledDoesNotReportAfterReEnabling(): void
+    {
+        $this->client->setDisabled(true);
+        $snapshot = $this->client->evaluateFlags('user-1');
+        $this->client->setDisabled(false);
+
+        self::assertFalse($snapshot->isEnabled('simple-test'));
+        $this->client->flush();
+
+        self::assertSame([], array_column($this->deliveredEvents(), 'event'));
+    }
+
     public function testDisabledClientSendsNoEmail(): void
     {
         $this->client->setDisabled(true);

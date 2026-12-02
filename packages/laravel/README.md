@@ -522,6 +522,10 @@ assertions accept an optional predicate. `flags($coreSnapshot)` configures fake 
 results; the default is an empty snapshot. The fake's raw client is always disabled,
 so escape-hatch calls cannot send traffic (they are not recorded).
 
+The fake follows `PostHog::setDisabled()` and `posthog.sdk.disabled`. While disabled it records
+nothing, so `assertNotCaptured()` and `assertNothingCaptured()` pass without checking anything.
+`POSTHOG_ENABLED=false` does not affect the fake.
+
 The production manifest deliberately has no development repository overrides. For
 local development before the required PHP SDK release is published, use the root
 `scripts/test-laravel.sh 12` or `scripts/test-laravel.sh 13` helper once the tooling

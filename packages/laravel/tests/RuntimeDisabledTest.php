@@ -2,6 +2,9 @@
 
 namespace PostHog\Laravel\Tests;
 
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Queue\Events\JobExceptionOccurred;
+use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
 use Orchestra\Testbench\TestCase;
@@ -11,8 +14,10 @@ use PostHog\HttpClient;
 use PostHog\HttpResponse;
 use PostHog\Laravel\Facades\PostHog as Facade;
 use PostHog\Laravel\PostHog;
+use PostHog\Laravel\Context;
 use PostHog\Laravel\PostHogServiceProvider;
 use PostHog\Laravel\Tests\Fixtures\CaptureJob;
+use PostHog\Laravel\Tests\Fixtures\DisablingFailingJob;
 use PostHog\Laravel\Tests\Fixtures\DisablingJob;
 
 class RuntimeDisabledTest extends TestCase
@@ -194,5 +199,106 @@ class RuntimeDisabledTest extends TestCase
         Bus::dispatchSync(new CaptureJob('job-owner'));
 
         $this->assertTrue($client->isDisabled());
+    }
+
+    public function testFailureOfAQueuedJobThatDisabledPostHogIsNotCaptured(): void
+    {
+        $fake = Facade::fake();
+        $job = $this->createStub(\Illuminate\Contracts\Queue\Job::class);
+        $this->app['events']->dispatch(new JobProcessing('redis', $job));
+        $this->app->make(Context::class)->begin(['distinctId' => 'opted-out-user']);
+        Facade::setDisabled(true);
+
+        $exception = new \RuntimeException('job failed while PostHog was disabled');
+        $this->app['events']->dispatch(new JobExceptionOccurred('redis', $job, $exception));
+        $this->app->make(ExceptionHandler::class)->report($exception);
+
+        $fake->assertNothingCaptured();
+    }
+
+    public function testFailureOfAQueuedJobIsCapturedWhenNotDisabled(): void
+    {
+        $fake = Facade::fake();
+        $job = $this->createStub(\Illuminate\Contracts\Queue\Job::class);
+        $this->app['events']->dispatch(new JobProcessing('redis', $job));
+        $this->app->make(Context::class)->begin(['distinctId' => 'user']);
+
+        $exception = new \RuntimeException('job failed');
+        $this->app['events']->dispatch(new JobExceptionOccurred('redis', $job, $exception));
+        $this->app->make(ExceptionHandler::class)->report($exception);
+
+        $fake->assertExceptionCaptured(fn ($message) => $message['distinctId'] === 'user');
+    }
+
+    public function testFailureOfASyncJobThatDisabledPostHogIsNotCaptured(): void
+    {
+        $this->app['config']->set('queue.default', 'sync');
+        $fake = Facade::fake();
+
+        try {
+            Bus::dispatchSync(new DisablingFailingJob());
+            $this->fail('The job must fail.');
+        } catch (\RuntimeException $exception) {
+            $this->assertFalse(Facade::isDisabled());
+            $this->app->make(ExceptionHandler::class)->report($exception);
+        }
+
+        $fake->assertNothingCaptured();
+    }
+
+    public function testFailureOfACalledCommandThatDisabledPostHogIsNotCaptured(): void
+    {
+        $fake = Facade::fake();
+        Artisan::command('posthog:off-fail', function (PostHog $posthog) {
+            $posthog->setDisabled(true);
+            throw new \RuntimeException('command failed while disabled');
+        });
+
+        try {
+            Artisan::call('posthog:off-fail');
+            $this->fail('The command must fail.');
+        } catch (\RuntimeException $exception) {
+            $this->app->make(ExceptionHandler::class)->report($exception);
+        }
+
+        $fake->assertNothingCaptured();
+    }
+
+    public function testDisabledManagerSnapshotDoesNotReportAfterReEnabling(): void
+    {
+        $events = [];
+        $this->app['config']->set('posthog.sdk.before_send', null);
+        $manager = $this->app->make(PostHog::class);
+        $sdk = new Client('project-key', [
+            'consumer' => 'noop',
+            'before_send' => function ($event) use (&$events) {
+                $events[] = $event['event'];
+                return null;
+            },
+        ], loadFeatureFlags: false);
+        (new \ReflectionProperty(PostHog::class, 'client'))->setValue($manager, $sdk);
+
+        $manager->setDisabled(true);
+        $snapshot = $manager->evaluateFlags('user');
+        $manager->setDisabled(false);
+        $this->assertFalse($snapshot->isEnabled('checkout'));
+
+        $this->assertSame([], $events);
+    }
+
+    public function testDoctorStillValidatesAnAppThatStartsDisabled(): void
+    {
+        $this->app['config']->set('posthog.sdk.disabled', true);
+
+        $this->assertSame(0, Artisan::call('posthog:doctor'));
+        $this->assertStringContainsString('sdk.disabled', Artisan::output());
+    }
+
+    public function testTestCommandExplainsWhyADisabledAppSentNothing(): void
+    {
+        $this->app['config']->set('posthog.sdk.disabled', true);
+
+        $this->assertSame(1, Artisan::call('posthog:test', ['--send' => true]));
+        $this->assertStringContainsString('disabled', Artisan::output());
     }
 }
