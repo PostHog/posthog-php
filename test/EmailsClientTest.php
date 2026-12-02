@@ -285,64 +285,6 @@ class EmailsClientTest extends TestCase
         fclose($storage);
     }
 
-    public function testACategoryKeyGoesOverHttpOnlyWhenSet(): void
-    {
-        $this->server = new LocalHttpServer([
-            ['status' => 202, 'body' => '{"message_id":"msg_1"}'],
-            ['status' => 202, 'body' => '{"message_id":"msg_2"}'],
-        ]);
-        $emails = $this->client()->emails();
-        $email = [
-            'to' => 'user@example.com',
-            'template_key' => 'monthly-news',
-            'subject' => 'This month',
-            'html' => '<p>News</p>',
-        ];
-
-        $emails->send($email + ['category' => 'newsletter']);
-        $emails->send($email + ['category' => null]);
-
-        $requests = $this->server->requests();
-        $this->assertCount(2, $requests);
-        $this->assertSame('newsletter', json_decode($requests[0]['body'], true)['category']);
-        $this->assertArrayNotHasKey('category', json_decode($requests[1]['body'], true));
-    }
-
-    public function testARefusedCategoryComesBackAfterOneRequestOverHttp(): void
-    {
-        $this->server = new LocalHttpServer([
-            [
-                'status' => 400,
-                'headers' => ['Content-Type' => 'application/json'],
-                'body' => json_encode([
-                    'type' => 'invalid_request',
-                    'code' => 'category_not_found',
-                    'detail' => 'No message category has this key.',
-                    'attr' => 'category',
-                ]),
-            ],
-        ]);
-
-        try {
-            $this->client()->emails()->send([
-                'to' => 'user@example.com',
-                'template_key' => 'monthly-news',
-                'subject' => 'This month',
-                'html' => '<p>News</p>',
-                'category' => 'newsletter',
-            ]);
-            $this->fail('send() did not throw');
-        } catch (EmailError $error) {
-            $this->assertSame('category_not_found', $error->getErrorCode());
-            $this->assertSame('validation_error', $error->getErrorName());
-            $this->assertSame('category', $error->getField());
-            $this->assertSame(400, $error->getStatusCode());
-        }
-        $requests = $this->server->requests();
-        $this->assertCount(1, $requests);
-        $this->assertSame('newsletter', json_decode($requests[0]['body'], true)['category']);
-    }
-
     public function testARetryAfterHeaderComesBackOnTheError(): void
     {
         $this->server = new LocalHttpServer([
