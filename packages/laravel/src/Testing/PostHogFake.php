@@ -18,7 +18,7 @@ class PostHogFake extends PostHog
 
     public function enabled(): bool
     {
-        return true;
+        return !$this->disabledSetting();
     }
 
     public function client(): Client
@@ -28,6 +28,9 @@ class PostHogFake extends PostHog
 
     protected function message(string $method, array $message): bool
     {
+        if (!$this->enabled()) {
+            return false;
+        }
         $data = in_array($method, ['capture', 'captureException'], true)
             ? $this->app->make(Context::class)->data() : [];
         $message['distinctId'] ??= $data['distinctId'] ?? null;
@@ -66,7 +69,10 @@ class PostHogFake extends PostHog
         ?string $deviceId = null,
     ): FeatureFlagEvaluations {
         KnownAbsentKeys::assertValid($personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent);
-        return $this->flagSnapshot ?? new FeatureFlagEvaluations($distinctId ?? '', [], $groups, $this->client());
+        if ($this->flagSnapshot !== null && $this->enabled()) {
+            return $this->flagSnapshot;
+        }
+        return new FeatureFlagEvaluations($distinctId ?? '', [], $groups, $this->client());
     }
 
     public function flags(FeatureFlagEvaluations $snapshot): static

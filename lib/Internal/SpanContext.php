@@ -67,6 +67,6 @@ final class SpanContext
 
     private static function isEnabled(Client $client): bool
     {
-        return \Closure::bind(fn (): bool => $this->enabled === true, $client, Client::class)();
+        return !$client->isDisabled();
     }
 }

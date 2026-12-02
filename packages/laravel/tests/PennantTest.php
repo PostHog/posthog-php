@@ -170,6 +170,21 @@ class PennantTest extends TestCase
         $this->assertFalse(Feature::for('explicit-b')->value('unknown'));
     }
 
+    public function testRuntimeDisabledToggleClearsPennantValues(): void
+    {
+        $events = [];
+        $this->sdk(1, $events);
+        $manager = $this->app->make(PostHog::class);
+        $this->app->make(Context::class)->begin(['distinctId' => 'user']);
+        $this->assertSame('user', Feature::value('layout'));
+
+        $manager->setDisabled(true);
+        $this->assertFalse(Feature::value('layout'));
+
+        $manager->setDisabled(false);
+        $this->assertSame('user', Feature::value('layout'));
+    }
+
     public static function scopedCallers(): array
     {
         return [

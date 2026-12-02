@@ -1068,6 +1068,13 @@
                         }
                     ]
                 },
+                "isDisabled": {
+                    "static": false,
+                    "abstract": false,
+                    "final": false,
+                    "returnType": "bool",
+                    "parameters": []
+                },
                 "isFeatureEnabled": {
                     "static": false,
                     "abstract": false,
@@ -1217,6 +1224,24 @@
                         {
                             "name": "message",
                             "type": "array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "setDisabled": {
+                    "static": false,
+                    "abstract": false,
+                    "final": false,
+                    "returnType": "void",
+                    "parameters": [
+                        {
+                            "name": "disabled",
+                            "type": "bool",
                             "byReference": false,
                             "variadic": false,
                             "optional": false,
@@ -5534,6 +5559,13 @@
                         }
                     ]
                 },
+                "isDisabled": {
+                    "static": true,
+                    "abstract": false,
+                    "final": false,
+                    "returnType": "bool",
+                    "parameters": []
+                },
                 "isFeatureEnabled": {
                     "static": true,
                     "abstract": false,
@@ -5651,6 +5683,24 @@
                         {
                             "name": "message",
                             "type": "array",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": false
+                        }
+                    ]
+                },
+                "setDisabled": {
+                    "static": true,
+                    "abstract": false,
+                    "final": false,
+                    "returnType": "void",
+                    "parameters": [
+                        {
+                            "name": "disabled",
+                            "type": "bool",
                             "byReference": false,
                             "variadic": false,
                             "optional": false,

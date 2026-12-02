@@ -33,6 +33,8 @@ return [
     'groups' => null,
     'sdk' => array_filter([
         'disableGeoip' => true,
+        // Start each request, job and command disabled; turn PostHog on with PostHog::setDisabled(false).
+        'disabled' => env('POSTHOG_DISABLED'),
         'timeout' => $decimal($consumer === 'socket' ? 'POSTHOG_SOCKET_TIMEOUT_SECONDS' : 'POSTHOG_TIMEOUT_MS'),
         'http_timeout_ms' => $decimal('POSTHOG_TIMEOUT_MS'),
         'batch_size' => $integer('POSTHOG_BATCH_SIZE'),

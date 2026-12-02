@@ -50,6 +50,41 @@ class ContextSpanProcessorTest extends TestCase
         $late->end();
     }
 
+    public function testRuntimeDisabledClientAddsNoSpanAttributes(): void
+    {
+        $client = new Client('test-token', ['consumer' => 'noop']);
+        $provider = TracerProvider::builder()->addSpanProcessor(new ContextSpanProcessor($client))->build();
+        $tracer = $provider->getTracer('test');
+        $context = ['distinctId' => 'user', 'sessionId' => 'session'];
+
+        $client->setDisabled(true);
+        $disabled = $client->withContext($context, fn () => $tracer->spanBuilder('disabled')->startSpan());
+        $disabled->end();
+        $client->setDisabled(false);
+        $enabled = $client->withContext($context, fn () => $tracer->spanBuilder('enabled')->startSpan());
+        $enabled->end();
+
+        $this->assertSame(
+            ['posthogDistinctId' => 'user', 'sessionId' => 'session'],
+            $enabled->toSpanData()->getAttributes()->toArray()
+        );
+        $this->assertSame([], $disabled->toSpanData()->getAttributes()->toArray());
+    }
+
+    public function testOptionDisabledClientAddsNoSpanAttributes(): void
+    {
+        $client = new Client('test-token', ['consumer' => 'noop', 'disabled' => true]);
+        $provider = TracerProvider::builder()->addSpanProcessor(new ContextSpanProcessor($client))->build();
+        $tracer = $provider->getTracer('test');
+        $span = $client->withContext(
+            ['distinctId' => 'user', 'sessionId' => 'session'],
+            fn () => $tracer->spanBuilder('disabled')->startSpan()
+        );
+        $span->end();
+
+        $this->assertSame([], $span->toSpanData()->getAttributes()->toArray());
+    }
+
     public static function disabledClientKeys(): array
     {
         return ['missing' => [null, false], 'empty' => ['', false], 'blank' => [" \t ", false],

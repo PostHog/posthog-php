@@ -14,9 +14,14 @@ final class DoctorCommand extends Command
 
     public function handle(PostHog $posthog): int
     {
-        if (!$posthog->enabled()) {
+        if (!$posthog->configured()) {
             $this->warn('PostHog is disabled or has no project token. No traffic will be sent.');
             return self::FAILURE;
+        }
+        if ($posthog->isDisabled()) {
+            $this->warn(
+                'PostHog starts disabled (posthog.sdk.disabled). Enable it at runtime with PostHog::setDisabled(false).'
+            );
         }
         $host = config('posthog.host');
         if (

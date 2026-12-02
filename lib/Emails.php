@@ -942,7 +942,7 @@ final class Emails
         if (($this->isDisabled)()) {
             throw new EmailError(
                 'client_disabled',
-                "The PostHog client is disabled because it has no project API key, so $notDone."
+                "The PostHog client is disabled, so $notDone."
             );
         }
         $this->refuseWhenClosed($notDone);

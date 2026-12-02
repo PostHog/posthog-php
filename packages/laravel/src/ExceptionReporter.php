@@ -28,7 +28,10 @@ final class ExceptionReporter
 
     public function rememberContext(Throwable $exception): void
     {
-        $this->snapshots[$exception] ??= ['data' => $this->app->make(Context::class)->snapshot()];
+        $snapshot = $this->snapshots[$exception] ?? ['data' => $this->app->make(Context::class)->snapshot()];
+        // A failure seen while PostHog was disabled stays unreported after its scope restores the caller.
+        $snapshot['disabled'] = ($snapshot['disabled'] ?? false) || !$this->app->make(PostHog::class)->enabled();
+        $this->snapshots[$exception] = $snapshot;
     }
 
     public function remember(Throwable $exception, string $mechanism, ?string $source = null): void
@@ -76,6 +79,9 @@ final class ExceptionReporter
         }
         $this->reported[$exception] = true;
         $snapshot = $this->snapshots[$exception] ?? ['data' => $this->app->make(Context::class)->snapshot()];
+        if ($snapshot['disabled'] ?? false) {
+            return;
+        }
         $options = $snapshot['options'] ?? $this->reportOptions();
         if ($source !== null) {
             $options['source'] ??= $source;

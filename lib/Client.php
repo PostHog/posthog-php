@@ -239,6 +239,10 @@ class Client implements FeatureFlagEvaluationsHost
      */
     private $enabled;
 
+    private bool $disabled;
+
+    private bool $initialFlagLoadPending = false;
+
     /**
      * @var array<string, bool>
      */
@@ -256,6 +260,8 @@ class Client implements FeatureFlagEvaluationsHost
      *
      * @param string|null $apiKey Your project token. When omitted or empty, the client is disabled
      *     and uses the noop consumer.
+     * Set `disabled` to true to build a client that sends nothing, for example in tests. See
+     * setDisabled() to change this while the process runs.
      * When POSTHOG_RELEASE_ID is set at construction, its value is sent as $release_id on every
      * event unless the event already carries one.
      * Time-based options use milliseconds unless the option name says otherwise:
@@ -293,6 +299,7 @@ class Client implements FeatureFlagEvaluationsHost
      *     maximum_backoff_duration?: int,
      *     consumer?: 'socket'|'file'|'fork_curl'|'lib_curl'|'noop',
      *     debug?: bool,
+     *     disabled?: bool,
      *     disableGeoip?: bool,
      *     max_queue_size?: int,
      *     batch_size?: int,
@@ -331,6 +338,7 @@ class Client implements FeatureFlagEvaluationsHost
     ) {
         $this->apiKey = StringNormalizer::normalizeOptional($apiKey) ?? '';
         $this->enabled = $this->apiKey !== '';
+        $this->disabled = (bool) ($options['disabled'] ?? false);
         $this->secretKey = StringNormalizer::normalizeOptional($secretKey ?? $personalAPIKey);
         $this->personalAPIKey = $this->secretKey;
         $this->options = $options;
@@ -390,7 +398,11 @@ class Client implements FeatureFlagEvaluationsHost
             && ($this->secretKey !== null || $this->flagDefinitionCacheProvider !== null)
             && $loadFeatureFlags
         ) {
-            $this->loadFlags();
+            if ($this->disabled) {
+                $this->initialFlagLoadPending = true;
+            } else {
+                $this->loadFlags();
+            }
         }
     }
 
@@ -496,8 +508,9 @@ class Client implements FeatureFlagEvaluationsHost
      * Transactional email: send one email from a template made in PostHog or from content your code
      * rendered, and read the status of an email it sent. Needs a Project Secret API Key (`phs_...`) as
      * $secretKey. A client on PostHog Cloud sends to its region's app host. For any other host, such as a
-     * reverse proxy, set the `app_host` option. A client without a project API key sends no email and
-     * throws EmailError with the code `client_disabled`.
+     * reverse proxy, set the `app_host` option. A disabled client (built with the `disabled` option,
+     * turned off with setDisabled(true), or without a project API key) sends no email and throws
+     * EmailError with the code `client_disabled`.
      *
      * The client captures no event for a send. The send and its engagement events come from PostHog.
      */
@@ -511,7 +524,7 @@ class Client implements FeatureFlagEvaluationsHost
             maxRetries: $this->integerOption('email_request_max_retries', Emails::DEFAULT_MAX_RETRIES),
             migratedFrom: $this->options['migrated_from'] ?? null,
             userAgent: $this->options['library_name'] . '/' . $this->options['library_version'],
-            isDisabled: fn(): bool => !$this->enabled,
+            isDisabled: fn(): bool => $this->isDisabled(),
             isClosed: fn(): bool => $this->shutdownComplete,
         );
     }
@@ -530,6 +543,34 @@ class Client implements FeatureFlagEvaluationsHost
         }
 
         return $integer;
+    }
+
+    /**
+     * Turn the client off or back on while the process runs.
+     *
+     * While disabled, capture(), captureException(), identify(), groupIdentify(), alias() and raw()
+     * drop the call and return false, flag evaluation returns defaults without a request, and no
+     * flag definitions, remote config or email are fetched or sent. A client built with the
+     * `disabled` option loads its flag definitions the first time it is enabled. Events accepted before
+     * disabling stay queued and are still delivered by flush() and shutdown(). A client with no
+     * project API key stays disabled whatever this is set to.
+     */
+    public function setDisabled(bool $disabled): void
+    {
+        $this->disabled = $disabled;
+        if (!$this->isDisabled() && $this->initialFlagLoadPending) {
+            $this->initialFlagLoadPending = false;
+            $this->loadFlags();
+        }
+    }
+
+    /**
+     * Whether the client is disabled, either through the `disabled` option or setDisabled(), or
+     * because it has no project API key.
+     */
+    public function isDisabled(): bool
+    {
+        return $this->disabled || !$this->enabled;
     }
 
     /**
@@ -562,6 +603,10 @@ class Client implements FeatureFlagEvaluationsHost
      */
     public function capture(array $message)
     {
+        if ($this->isDisabled()) {
+            return false;
+        }
+
         $flagsSnapshot = $message["flags"] ?? null;
         $disableGeoip = $message['disableGeoip'] ?? null;
         unset($message["flags"]);
@@ -732,6 +777,10 @@ class Client implements FeatureFlagEvaluationsHost
         array $additionalProperties = [],
         array $options = []
     ): bool {
+        if ($this->isDisabled()) {
+            return false;
+        }
+
         $errorTrackingConfig = $this->options['error_tracking'] ?? [];
         $maxFrames = max(0, (int) ($errorTrackingConfig['max_frames'] ?? 20));
 
@@ -798,6 +847,10 @@ class Client implements FeatureFlagEvaluationsHost
      */
     public function groupIdentify(array $message): bool
     {
+        if ($this->isDisabled()) {
+            return false;
+        }
+
         if (empty($message['groupType'])) {
             $this->logWarning('groupIdentify() expects a groupType');
             return false;
@@ -843,6 +896,10 @@ class Client implements FeatureFlagEvaluationsHost
      */
     public function identify(array $message)
     {
+        if ($this->isDisabled()) {
+            return false;
+        }
+
         if (isset($message['properties'])) {
             $message['$set'] = $message['properties'];
         }
@@ -1058,6 +1115,9 @@ class Client implements FeatureFlagEvaluationsHost
         ?string $deviceId = null
     ): ?FeatureFlagResult {
         KnownAbsentKeys::assertValid($personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent);
+        if ($this->isDisabled()) {
+            return null;
+        }
         $distinctId = $this->resolveDistinctId($distinctId);
         if ($distinctId === '') {
             $this->warnMissingDistinctId('Feature flag evaluation');
@@ -1310,7 +1370,7 @@ class Client implements FeatureFlagEvaluationsHost
      */
     public function getRemoteConfigPayload(string $key): mixed
     {
-        if (!$this->enabled) {
+        if ($this->isDisabled()) {
             $this->logWarning('The client is disabled');
             return null;
         }
@@ -1403,6 +1463,9 @@ class Client implements FeatureFlagEvaluationsHost
         ?string $deviceId = null
     ): array {
         KnownAbsentKeys::assertValid($personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent);
+        if ($this->isDisabled()) {
+            return [];
+        }
         $distinctId = $this->resolveDistinctId($distinctId);
         if ($distinctId === '') {
             $this->warnMissingDistinctId('getAllFlags()');
@@ -1538,6 +1601,11 @@ class Client implements FeatureFlagEvaluationsHost
                 $host,
                 disableGeoip: $disableGeoip,
             );
+        }
+
+        if ($this->isDisabled()) {
+            // Bound to '' so reads never report $feature_flag_called, even after re-enabling.
+            return new FeatureFlagEvaluations('', [], $groups, $host, disableGeoip: $disableGeoip);
         }
 
         if ($flagKeys === []) {
@@ -1755,6 +1823,11 @@ class Client implements FeatureFlagEvaluationsHost
         array $groups = [],
         ?bool $disableGeoip = null
     ): void {
+        // Leave the dedupe entry unwritten so the first read after re-enabling still reports.
+        if ($this->isDisabled()) {
+            return;
+        }
+
         $dedupElement = $distinctId . self::featureFlagResponseCacheKey($response) . self::canonicalGroupsRepr($groups);
         if ($this->distinctIdsFeatureFlagsReported->contains($key, $dedupElement)) {
             return;
@@ -1979,7 +2052,7 @@ class Client implements FeatureFlagEvaluationsHost
      */
     public function loadFlags()
     {
-        if (!$this->enabled) {
+        if ($this->isDisabled()) {
             return;
         }
 
@@ -2373,7 +2446,7 @@ class Client implements FeatureFlagEvaluationsHost
      */
     public function localFlags(): HttpResponse
     {
-        if (!$this->enabled) {
+        if ($this->isDisabled()) {
             return new HttpResponse(
                 json_encode([
                     'flags' => [],
@@ -2540,7 +2613,7 @@ class Client implements FeatureFlagEvaluationsHost
         ?string $deviceId = null
     ): array {
         KnownAbsentKeys::assertValid($personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent);
-        if (!$this->enabled) {
+        if ($this->isDisabled()) {
             return $this->emptyFlagsResponse();
         }
 
@@ -2698,6 +2771,10 @@ class Client implements FeatureFlagEvaluationsHost
      */
     public function alias(array $message)
     {
+        if ($this->isDisabled()) {
+            return false;
+        }
+
         $message = $this->message($message);
         $message["event"] = '$create_alias';
         unset($message["send_feature_flags"]);
@@ -2725,6 +2802,10 @@ class Client implements FeatureFlagEvaluationsHost
      */
     public function raw(array $message)
     {
+        if ($this->isDisabled()) {
+            return false;
+        }
+
         return $this->consumer->enqueue($this->normalizeMessageUuid($message));
     }
 
