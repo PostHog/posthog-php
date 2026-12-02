@@ -776,6 +776,10 @@ class Client implements FeatureFlagEvaluationsHost
         array $additionalProperties = [],
         array $options = []
     ): bool {
+        if ($this->isDisabled()) {
+            return false;
+        }
+
         $errorTrackingConfig = $this->options['error_tracking'] ?? [];
         $maxFrames = max(0, (int) ($errorTrackingConfig['max_frames'] ?? 20));
 

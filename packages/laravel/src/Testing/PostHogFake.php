@@ -15,16 +15,10 @@ class PostHogFake extends PostHog
     private array $recorded = [];
     private ?Client $disabledClient = null;
     private ?FeatureFlagEvaluations $flagSnapshot = null;
-    private ?bool $fakeDisabled = null;
 
     public function enabled(): bool
     {
-        return !($this->fakeDisabled ?? (bool) $this->app['config']->get('posthog.sdk.disabled', false));
-    }
-
-    public function setDisabled(bool $disabled): void
-    {
-        $this->fakeDisabled = $disabled;
+        return !$this->disabledSetting();
     }
 
     public function client(): Client

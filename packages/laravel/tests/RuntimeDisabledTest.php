@@ -2,6 +2,8 @@
 
 namespace PostHog\Laravel\Tests;
 
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Bus;
 use Orchestra\Testbench\TestCase;
 use PostHog\Client;
 use PostHog\FeatureFlagEvaluations;
@@ -10,6 +12,7 @@ use PostHog\HttpResponse;
 use PostHog\Laravel\Facades\PostHog as Facade;
 use PostHog\Laravel\PostHog;
 use PostHog\Laravel\PostHogServiceProvider;
+use PostHog\Laravel\Tests\Fixtures\DisablingJob;
 
 class RuntimeDisabledTest extends TestCase
 {
@@ -115,5 +118,57 @@ class RuntimeDisabledTest extends TestCase
         $this->assertTrue(Facade::isDisabled());
         $this->assertFalse(Facade::capture('ignored', [], 'user'));
         $fake->assertNothingCaptured();
+    }
+
+    public function testCalledCommandDoesNotLeaveTheCallerDisabled(): void
+    {
+        $observed = null;
+        Artisan::command('posthog:off', function (PostHog $posthog) use (&$observed) {
+            $posthog->setDisabled(true);
+            $observed = $posthog->isDisabled();
+        });
+        $manager = $this->app->make(PostHog::class);
+        $manager->client();
+
+        Artisan::call('posthog:off');
+
+        $this->assertTrue($observed);
+        $this->assertFalse($manager->isDisabled());
+        $this->assertFalse($manager->client()->isDisabled());
+    }
+
+    public function testCalledCommandDoesNotReEnableADisabledCaller(): void
+    {
+        Artisan::command('posthog:on', fn (PostHog $posthog) => $posthog->setDisabled(false));
+        $manager = $this->app->make(PostHog::class);
+        $manager->setDisabled(true);
+
+        Artisan::call('posthog:on');
+
+        $this->assertTrue($manager->isDisabled());
+        $this->assertTrue($manager->client()->isDisabled());
+    }
+
+    public function testSyncJobDoesNotLeaveTheCallerDisabled(): void
+    {
+        $this->app['config']->set('queue.default', 'sync');
+        $manager = $this->app->make(PostHog::class);
+        $manager->client();
+
+        Bus::dispatchSync(new DisablingJob());
+
+        $this->assertFalse($manager->isDisabled());
+        $this->assertFalse($manager->client()->isDisabled());
+    }
+
+    public function testFakeRestoresTheCallersStateAfterACalledCommand(): void
+    {
+        Artisan::command('posthog:off', fn () => Facade::setDisabled(true));
+        $fake = Facade::fake();
+
+        Artisan::call('posthog:off');
+
+        $this->assertTrue(Facade::capture('recorded', [], 'user'));
+        $fake->assertCaptured('recorded');
     }
 }

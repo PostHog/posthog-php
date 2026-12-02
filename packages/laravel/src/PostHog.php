@@ -19,6 +19,8 @@ class PostHog
 
     private ?Client $client = null;
     private ?bool $disabled = null;
+    /** @var list<?bool> */
+    private array $disabledScopes = [];
     private ?int $definitionsLoadedAt = null;
 
     public function __construct(protected Container $app)
@@ -38,8 +40,7 @@ class PostHog
      */
     public function setDisabled(bool $disabled): void
     {
-        $this->disabled = $disabled;
-        $this->client?->setDisabled($disabled);
+        $this->applyDisabled($disabled);
     }
 
     public function isDisabled(): bool
@@ -47,7 +48,31 @@ class PostHog
         return !$this->enabled();
     }
 
-    private function disabledSetting(): bool
+    /** @internal Save the caller's runtime disabled state when a command or synchronous job starts. */
+    public function enterDisabledScope(): void
+    {
+        $this->disabledScopes[] = $this->disabled;
+    }
+
+    /** @internal Restore the caller's runtime disabled state when that command or job ends. */
+    public function leaveDisabledScope(): void
+    {
+        if ($this->disabledScopes !== []) {
+            $this->applyDisabled(array_pop($this->disabledScopes));
+        }
+    }
+
+    private function applyDisabled(?bool $disabled): void
+    {
+        $wasEnabled = $this->enabled();
+        $this->disabled = $disabled;
+        $this->client?->setDisabled($this->disabledSetting());
+        if ($this->enabled() !== $wasEnabled) {
+            Features\PennantCache::flush();
+        }
+    }
+
+    protected function disabledSetting(): bool
     {
         return $this->disabled ?? (bool) $this->app['config']->get('posthog.sdk.disabled', false);
     }

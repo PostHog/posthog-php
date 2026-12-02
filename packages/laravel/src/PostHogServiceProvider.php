@@ -79,6 +79,7 @@ class PostHogServiceProvider extends ServiceProvider
             $app = Container::getInstance();
             $context = $app->make(Context::class);
             $context->enter();
+            $app->make(PostHog::class)->enterDisabledScope();
             $data = $event->job->payload()['_posthog'] ?? null;
             if ($app['config']->get('posthog.queue_context', true) && is_array($data)) {
                 $context->begin(QueueContext::normalize($data));
@@ -156,6 +157,9 @@ class PostHogServiceProvider extends ServiceProvider
         } finally {
             $context = $app->make(Context::class);
             $restore ? $context->leave() : $context->end();
+            if ($restore) {
+                $app->make(PostHog::class)->leaveDisabledScope();
+            }
             Features\PennantCache::flush();
         }
     }

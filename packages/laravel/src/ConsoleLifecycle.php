@@ -67,6 +67,7 @@ final class ConsoleLifecycle
         $data = $context->snapshot();
         $context->enter();
         $context->begin($data);
+        $this->app->make(PostHog::class)->enterDisabledScope();
         Features\PennantCache::flush();
     }
 
@@ -87,6 +88,7 @@ final class ConsoleLifecycle
         } catch (Throwable) {
         } finally {
             $this->app->make(Context::class)->leave();
+            $this->app->make(PostHog::class)->leaveDisabledScope();
             Features\PennantCache::flush();
         }
     }
