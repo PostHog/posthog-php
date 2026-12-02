@@ -1999,6 +1999,7 @@ class FeatureFlag
                 try {
                     $definitionReason = FeatureFlag::conditionsDefinitionReason(
                         $flagConditions,
+                        $flagAggregation,
                         $flagsByKey ?? [],
                         $cohorts ?? []
                     );
@@ -2636,7 +2637,12 @@ class FeatureFlag
             return UnresolvedFlagReason::UNSUPPORTED_DEFINITION;
         }
 
-        return FeatureFlag::conditionsDefinitionReason($flagFilters["groups"] ?? [], $flagsByKey, $cohorts);
+        return FeatureFlag::conditionsDefinitionReason(
+            $flagFilters["groups"] ?? [],
+            $aggregation,
+            $flagsByKey,
+            $cohorts
+        );
     }
 
     /**
@@ -2644,11 +2650,26 @@ class FeatureFlag
      * one of the conditions, null otherwise.
      *
      * @param array<int, array<string, mixed>> $conditions Release conditions of a feature flag.
+     * @param int|string|null $flagAggregation The flag's aggregation_group_type_index.
      */
-    private static function conditionsDefinitionReason(array $conditions, $flagsByKey, $cohorts): ?string
-    {
+    private static function conditionsDefinitionReason(
+        array $conditions,
+        $flagAggregation,
+        $flagsByKey,
+        $cohorts
+    ): ?string {
         foreach ($conditions as $condition) {
+            $conditionAggregation = array_key_exists("aggregation_group_type_index", $condition)
+                ? $condition["aggregation_group_type_index"]
+                : $flagAggregation;
             foreach ($condition["properties"] ?? [] as $property) {
+                // Evaluation can't read an index-less group filter in a person condition either.
+                if (
+                    is_null($conditionAggregation) && ($property["type"] ?? null) === "group"
+                    && is_null($property["group_type_index"] ?? null)
+                ) {
+                    return UnresolvedFlagReason::UNSUPPORTED_DEFINITION;
+                }
                 $visitedCohortIds = [];
                 if (FeatureFlag::isUnsupportedProperty($property, $flagsByKey, $cohorts, $visitedCohortIds)) {
                     return UnresolvedFlagReason::UNSUPPORTED_DEFINITION;
