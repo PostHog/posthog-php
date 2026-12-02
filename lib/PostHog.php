@@ -65,6 +65,7 @@ class PostHog
      *     maximum_backoff_duration?: int,
      *     consumer?: 'socket'|'file'|'fork_curl'|'lib_curl'|'noop',
      *     debug?: bool,
+     *     disabled?: bool,
      *     disableGeoip?: bool,
      *     max_queue_size?: int,
      *     batch_size?: int,
@@ -166,6 +167,32 @@ class PostHog
     ): bool {
         self::checkClient();
         return self::$client->captureException($exception, $distinctId, $additionalProperties, $options);
+    }
+
+    /**
+     * Turn the default client off or back on while the process runs.
+     *
+     * @see Client::setDisabled()
+     * @throws Exception
+     */
+    public static function setDisabled(bool $disabled): void
+    {
+        self::checkClient();
+
+        self::$client->setDisabled($disabled);
+    }
+
+    /**
+     * Whether the default client is disabled.
+     *
+     * @see Client::isDisabled()
+     * @throws Exception
+     */
+    public static function isDisabled(): bool
+    {
+        self::checkClient();
+
+        return self::$client->isDisabled();
     }
 
     /**
