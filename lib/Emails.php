@@ -211,10 +211,10 @@ final class Emails
      * `category` is the key of one of the project's message categories, such as `newsletter`, for the email
      * your code rendered. A marketing category skips recipients who opted out of it or of all marketing email,
      * fills `{{ unsubscribe_url }}` with the recipient's preferences link, and adds List-Unsubscribe headers.
-     * A marketing email can't have `cc` or `bcc` (`marketing_copies_unsupported`) or `attachments`
-     * (`workflow_can_wait`), and can't go out from the PostHog test sender of a project without a verified
-     * sending domain (`sandbox_fields_unsupported`). A key that names no category is refused with
-     * `category_not_found`. The client sends `category` only when you set it.
+     * A marketing email can't have `cc` or `bcc` (`marketing_copies_unsupported`), or `attachments` from a
+     * verified sender (`workflow_can_wait`). It can't go out from the PostHog test sender of a project without a
+     * verified sending domain, with or without attachments (`sandbox_fields_unsupported`). A key that names no
+     * category is refused with `category_not_found`. The client sends `category` only when you set it.
      *
      * A send with an idempotency key PostHog already accepted queues nothing and returns the first send's
      * result. Without a key, the client makes a UUID that covers its own retries. Pass a key derived from

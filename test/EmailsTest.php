@@ -333,7 +333,7 @@ class EmailsTest extends TestCase
     public function testARefusedCategoryReachesTheCallerAfterOneRequest(): void
     {
         $this->reply([400, json_encode([
-            'type' => 'validation_error',
+            'type' => 'invalid_request',
             'code' => 'category_not_found',
             'detail' => 'No message category has this key.',
             'attr' => 'category',
@@ -440,12 +440,16 @@ class EmailsTest extends TestCase
             'template_id' => null,
         ]);
 
-        $this->assertSame([
+        $expected = [
             'template_key' => 'receipt',
             'subject' => 'Your receipt',
             'html' => '<p>Thanks!</p>',
             'to' => 'user@example.com',
-        ], $this->body());
+        ];
+        $body = $this->body();
+        ksort($expected);
+        ksort($body);
+        $this->assertSame($expected, $body);
     }
 
     private const UPLOAD_URL = 'https://us.posthog.com/api/messaging/attachments/uploads/';
