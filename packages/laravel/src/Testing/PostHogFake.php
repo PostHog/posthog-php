@@ -15,10 +15,16 @@ class PostHogFake extends PostHog
     private array $recorded = [];
     private ?Client $disabledClient = null;
     private ?FeatureFlagEvaluations $flagSnapshot = null;
+    private bool $disabled = false;
 
     public function enabled(): bool
     {
-        return true;
+        return !$this->disabled;
+    }
+
+    public function setDisabled(bool $disabled): void
+    {
+        $this->disabled = $disabled;
     }
 
     public function client(): Client
@@ -28,6 +34,9 @@ class PostHogFake extends PostHog
 
     protected function message(string $method, array $message): bool
     {
+        if (!$this->enabled()) {
+            return false;
+        }
         $data = in_array($method, ['capture', 'captureException'], true)
             ? $this->app->make(Context::class)->data() : [];
         $message['distinctId'] ??= $data['distinctId'] ?? null;
@@ -66,7 +75,10 @@ class PostHogFake extends PostHog
         ?string $deviceId = null,
     ): FeatureFlagEvaluations {
         KnownAbsentKeys::assertValid($personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent);
-        return $this->flagSnapshot ?? new FeatureFlagEvaluations($distinctId ?? '', [], $groups, $this->client());
+        if ($this->flagSnapshot !== null && $this->enabled()) {
+            return $this->flagSnapshot;
+        }
+        return new FeatureFlagEvaluations($distinctId ?? '', [], $groups, $this->client());
     }
 
     public function flags(FeatureFlagEvaluations $snapshot): static

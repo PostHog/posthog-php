@@ -18,6 +18,7 @@ class PostHog
     public const VERSION = '0.7.2';
 
     private ?Client $client = null;
+    private ?bool $disabled = null;
     private ?int $definitionsLoadedAt = null;
 
     public function __construct(protected Container $app)
@@ -25,6 +26,33 @@ class PostHog
     }
 
     public function enabled(): bool
+    {
+        return $this->configured() && !($this->client?->isDisabled() ?? $this->disabledSetting());
+    }
+
+    /**
+     * Turn PostHog off or back on for the rest of the current request, job or command. The manager
+     * is scoped, so Octane and queue workers start each request or job with the configured state.
+     * While disabled, nothing is captured, autocapture and context collection stop, and flag
+     * evaluation returns defaults. Use `posthog.enabled` to turn PostHog off for every request.
+     */
+    public function setDisabled(bool $disabled): void
+    {
+        $this->disabled = $disabled;
+        $this->client?->setDisabled($disabled);
+    }
+
+    public function isDisabled(): bool
+    {
+        return !$this->enabled();
+    }
+
+    private function disabledSetting(): bool
+    {
+        return $this->disabled ?? (bool) $this->app['config']->get('posthog.sdk.disabled', false);
+    }
+
+    private function configured(): bool
     {
         return (bool) $this->app['config']->get('posthog.enabled', true)
             && ProjectToken::fromConfig($this->app['config']->get('posthog', [])) !== null;
@@ -35,13 +63,14 @@ class PostHog
         if ($this->client !== null) {
             return $this->client;
         }
-        if (!$this->enabled()) {
+        if (!$this->configured()) {
             return $this->client = new Client(null, ['consumer' => 'noop'], loadFeatureFlags: false);
         }
         $config = $this->app['config']->get('posthog', []);
         $token = ProjectToken::fromConfig($config);
         $options = $config['sdk'] ?? [];
         $options += ['disableGeoip' => true];
+        $options['disabled'] = $this->disabledSetting();
         $options['host'] = $config['host'] ?? 'https://us.i.posthog.com';
         // Laravel owns reporting and process-wide PHP handlers.
         $options['error_tracking'] = array_replace($options['error_tracking'] ?? [], [

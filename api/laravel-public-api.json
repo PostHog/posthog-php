@@ -1005,6 +1005,13 @@
                         }
                     ]
                 },
+                "isDisabled": {
+                    "static": false,
+                    "abstract": false,
+                    "final": false,
+                    "returnType": "bool",
+                    "parameters": []
+                },
                 "isFeatureEnabled": {
                     "static": false,
                     "abstract": false,
@@ -1119,6 +1126,24 @@
                     "final": false,
                     "returnType": "void",
                     "parameters": []
+                },
+                "setDisabled": {
+                    "static": false,
+                    "abstract": false,
+                    "final": false,
+                    "returnType": "void",
+                    "parameters": [
+                        {
+                            "name": "disabled",
+                            "type": "bool",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": false
+                        }
+                    ]
                 },
                 "shutdown": {
                     "static": false,
@@ -1556,6 +1581,24 @@
                             "default": null,
                             "defaultConstant": null,
                             "hasDefault": true
+                        }
+                    ]
+                },
+                "setDisabled": {
+                    "static": false,
+                    "abstract": false,
+                    "final": false,
+                    "returnType": "void",
+                    "parameters": [
+                        {
+                            "name": "disabled",
+                            "type": "bool",
+                            "byReference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "defaultConstant": null,
+                            "hasDefault": false
                         }
                     ]
                 },
