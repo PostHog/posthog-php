@@ -80,7 +80,6 @@ final class Emails
         'capture_engagement',
         'sensitive',
         'tracking',
-        'category',
     ];
     private const ATTACHMENT_FIELDS = ['filename', 'content', 'content_type', 'content_id'];
     private const MAX_ATTACHMENTS = 10;
