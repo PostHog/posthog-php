@@ -1,3 +1,9 @@
+## 4.30.1
+
+### Patch Changes
+
+- Report a group filter without a group type index in a person condition as an unsupported definition when flag definitions load, so the unresolved reason no longer depends on condition order.
+
 ## 4.30.0
 
 ### Minor Changes

@@ -1,6 +1,6 @@
 {
 	"name": "posthog/posthog-php",
-	"version": "4.30.0",
+	"version": "4.30.1",
 	"description": "PostHog PHP Library",
 	"keywords": [
 		"posthog"

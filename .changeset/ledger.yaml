@@ -230,3 +230,7 @@ posthog-php@4.30.0:
   dir: ""
   intents:
     - emails-send-category
+posthog-php@4.30.1:
+  dir: ""
+  intents:
+    - red-boxes-smell
