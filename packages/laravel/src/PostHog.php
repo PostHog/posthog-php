@@ -19,7 +19,7 @@ class PostHog
 
     private ?Client $client = null;
     private ?bool $disabled = null;
-    /** @var list<?bool> */
+    /** @var list<array{?bool, ?bool}> Manager override, then the client's own state when it existed. */
     private array $disabledScopes = [];
     private ?int $definitionsLoadedAt = null;
 
@@ -51,22 +51,23 @@ class PostHog
     /** @internal Save the caller's runtime disabled state when a command or synchronous job starts. */
     public function enterDisabledScope(): void
     {
-        $this->disabledScopes[] = $this->disabled;
+        $this->disabledScopes[] = [$this->disabled, $this->client?->isDisabled()];
     }
 
     /** @internal Restore the caller's runtime disabled state when that command or job ends. */
     public function leaveDisabledScope(): void
     {
         if ($this->disabledScopes !== []) {
-            $this->applyDisabled(array_pop($this->disabledScopes));
+            [$disabled, $clientDisabled] = array_pop($this->disabledScopes);
+            $this->applyDisabled($disabled, $clientDisabled);
         }
     }
 
-    private function applyDisabled(?bool $disabled): void
+    private function applyDisabled(?bool $disabled, ?bool $clientDisabled = null): void
     {
         $wasEnabled = $this->enabled();
         $this->disabled = $disabled;
-        $this->client?->setDisabled($this->disabledSetting());
+        $this->client?->setDisabled($clientDisabled ?? $this->disabledSetting());
         if ($this->enabled() !== $wasEnabled) {
             Features\PennantCache::flush();
         }

@@ -12,6 +12,7 @@ use PostHog\HttpResponse;
 use PostHog\Laravel\Facades\PostHog as Facade;
 use PostHog\Laravel\PostHog;
 use PostHog\Laravel\PostHogServiceProvider;
+use PostHog\Laravel\Tests\Fixtures\CaptureJob;
 use PostHog\Laravel\Tests\Fixtures\DisablingJob;
 
 class RuntimeDisabledTest extends TestCase
@@ -170,5 +171,28 @@ class RuntimeDisabledTest extends TestCase
 
         $this->assertTrue(Facade::capture('recorded', [], 'user'));
         $fake->assertCaptured('recorded');
+    }
+
+    public function testCalledCommandKeepsAClientDisabledDirectly(): void
+    {
+        Artisan::command('posthog:noop', fn () => 0);
+        $client = $this->app->make(Client::class);
+        $client->setDisabled(true);
+
+        Artisan::call('posthog:noop');
+
+        $this->assertTrue($client->isDisabled());
+        $this->assertTrue($this->app->make(PostHog::class)->isDisabled());
+    }
+
+    public function testSyncJobKeepsAClientDisabledDirectly(): void
+    {
+        $this->app['config']->set('queue.default', 'sync');
+        $client = $this->app->make(Client::class);
+        $client->setDisabled(true);
+
+        Bus::dispatchSync(new CaptureJob('job-owner'));
+
+        $this->assertTrue($client->isDisabled());
     }
 }
