@@ -35,6 +35,14 @@ posthog-laravel@0.5.0:
   dir: packages/laravel
   intents:
     - three-pants-ask
+posthog-laravel@0.6.0:
+  dir: packages/laravel
+  intents:
+    - quiet-keys-vanish
+posthog-laravel@0.7.0:
+  dir: packages/laravel
+  intents:
+    - steady-devices-bucket
 posthog-php@4.12.1:
   dir: ""
   intents:
@@ -198,3 +206,23 @@ posthog-php@4.27.0:
   dir: ""
   intents:
     - every-cases-sleep
+posthog-php@4.27.1:
+  dir: ""
+  intents:
+    - sour-roses-cheer
+posthog-php@4.27.2:
+  dir: ""
+  intents:
+    - silent-zebras-smell
+posthog-php@4.28.0:
+  dir: ""
+  intents:
+    - blank-keys-skip
+    - group-conditions-skip
+    - quiet-keys-vanish
+    - yummy-friends-stare
+posthog-php@4.29.0:
+  dir: ""
+  intents:
+    - early-access-enrollment-local
+    - steady-devices-bucket

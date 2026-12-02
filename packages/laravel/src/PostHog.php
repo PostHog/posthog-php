@@ -9,12 +9,13 @@ use PostHog\Client;
 use PostHog\ContextScope;
 use PostHog\FeatureFlagEvaluations;
 use PostHog\FeatureFlagResult;
+use PostHog\Internal\KnownAbsentKeys;
 use PostHog\Laravel\Delivery\QueuedConsumer;
 use Throwable;
 
 class PostHog
 {
-    public const VERSION = '0.5.2';
+    public const VERSION = '0.7.0';
 
     private ?Client $client = null;
     private ?int $definitionsLoadedAt = null;
@@ -149,7 +150,11 @@ class PostHog
         bool $onlyEvaluateLocally = false,
         ?bool $disableGeoip = null,
         ?array $flagKeys = null,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): FeatureFlagEvaluations {
+        KnownAbsentKeys::assertValid($personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent);
         $context = $this->app->make(Context::class);
         $data = $context->data();
         $distinctId ??= $data['distinctId'] ?? null;
@@ -157,6 +162,7 @@ class PostHog
         $disableGeoip ??= $this->app['config']->get('posthog.sdk.disableGeoip', true);
         $inputs = [
             $distinctId, $groups, $personProperties, $groupProperties, $onlyEvaluateLocally, $disableGeoip, $flagKeys,
+            $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent, $deviceId,
         ];
         if (!$this->enabled() || $distinctId === null || $distinctId === '') {
             return new FeatureFlagEvaluations(
@@ -262,10 +268,14 @@ class PostHog
         array $groupProperties = [],
         bool $onlyEvaluateLocally = false,
         bool $sendFeatureFlagEvents = true,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): ?bool {
         return $this->callFlagMethod(__FUNCTION__, [
             $key, $distinctId, $groups, $personProperties, $groupProperties,
-            $onlyEvaluateLocally, $sendFeatureFlagEvents,
+            $onlyEvaluateLocally, $sendFeatureFlagEvents, $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent,
+            $deviceId,
         ], $distinctId);
     }
 
@@ -278,10 +288,14 @@ class PostHog
         array $groupProperties = [],
         bool $onlyEvaluateLocally = false,
         bool $sendFeatureFlagEvents = true,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): bool|string|null {
         return $this->callFlagMethod(__FUNCTION__, [
             $key, $distinctId, $groups, $personProperties, $groupProperties,
-            $onlyEvaluateLocally, $sendFeatureFlagEvents,
+            $onlyEvaluateLocally, $sendFeatureFlagEvents, $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent,
+            $deviceId,
         ], $distinctId);
     }
 
@@ -294,10 +308,14 @@ class PostHog
         array $groupProperties = [],
         bool $onlyEvaluateLocally = false,
         bool $sendFeatureFlagEvents = true,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): ?FeatureFlagResult {
         return $this->callFlagMethod(__FUNCTION__, [
             $key, $distinctId, $groups, $personProperties, $groupProperties,
-            $onlyEvaluateLocally, $sendFeatureFlagEvents,
+            $onlyEvaluateLocally, $sendFeatureFlagEvents, $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent,
+            $deviceId,
         ], $distinctId);
     }
 
@@ -313,9 +331,13 @@ class PostHog
         array $groups = [],
         array $personProperties = [],
         array $groupProperties = [],
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): mixed {
         return $this->callFlagMethod(__FUNCTION__, [
             $key, $distinctId, $groups, $personProperties, $groupProperties,
+            $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent, $deviceId,
         ], $distinctId);
     }
 
@@ -339,9 +361,13 @@ class PostHog
         array $personProperties = [],
         array $groupProperties = [],
         bool $onlyEvaluateLocally = false,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): array {
         return $this->callFlagMethod(__FUNCTION__, [
             $distinctId, $groups, $personProperties, $groupProperties, $onlyEvaluateLocally,
+            $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent, $deviceId,
         ], $distinctId);
     }
 
@@ -357,6 +383,8 @@ class PostHog
 
     private function callFlagMethod(string $method, array $arguments, ?string $distinctId): mixed
     {
+        // Every flag method takes the known-absent lists, then the device id, as its last arguments.
+        KnownAbsentKeys::assertValid(...array_slice($arguments, -3, 2));
         $data = $this->app->make(Context::class)->data();
         $groupsIndex = $method === 'getAllFlags' ? 1 : 2;
         $arguments[$groupsIndex] = $arguments[$groupsIndex] ?: ($data['groups'] ?? []);

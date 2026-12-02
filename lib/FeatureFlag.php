@@ -2,6 +2,7 @@
 
 namespace PostHog;
 
+use PostHog\Internal\KnownAbsentKeys;
 use Symfony\Component\Clock\Clock;
 
 /**
@@ -22,17 +23,71 @@ class FeatureFlag
         UnresolvedFlagReason::MISSING_CONTEXT,
     ];
 
+    // Limits on flag dependency evaluation for one top-level flag, so a deep or branching dependency graph
+    // becomes inconclusive instead of exhausting the stack or taking exponential time.
+    private const MAX_DEPENDENCY_DEPTH = 100;
+    private const MAX_DEPENDENCY_EVALUATIONS = 1000;
+
+    // Operators that match a property key the caller listed as known absent; every other operator doesn't.
+    private const KNOWN_ABSENT_MATCHING_OPERATORS = [
+        "is_not_set", "is_not", "not_icontains", "not_starts_with", "not_ends_with", "not_regex",
+    ];
+
+    // Operators that matchPropertyValue() implements; every other operator needs server evaluation.
+    private const LOCALLY_SUPPORTED_OPERATORS = [
+        "exact", "is_not", "is_set", "is_not_set", "icontains", "not_icontains",
+        "starts_with", "not_starts_with", "ends_with", "not_ends_with", "regex", "not_regex",
+        "gt", "gte", "lt", "lte", "is_date_before", "is_date_after",
+        "semver_eq", "semver_neq", "semver_gt", "semver_gte", "semver_lt", "semver_lte",
+        "semver_tilde", "semver_caret", "semver_wildcard",
+    ];
+
     /**
      * Match a single property filter against provided property values.
      *
      * @param array<string, mixed> $property Feature flag property filter.
      * @param array<string, mixed> $propertyValues Available property values keyed by property name.
      * @param mixed $propertyMatchingVersion Definition snapshot selector; only 2 enables explicit matching.
+     * @param array<string, true> $knownAbsentKeys Property keys known to be absent, as array keys. A listed
+     *     key is absent even when $propertyValues holds a value for it. Applies only to `person` and `group`
+     *     filters, never to `person_metadata` or other filter types, and a key starting with
+     *     `__posthog_person_metadata__` never applies to a `person` filter.
      * @return bool Whether the property matches.
      * @throws InconclusiveMatchException When the property cannot be evaluated locally.
      */
-    public static function matchProperty($property, $propertyValues, $propertyMatchingVersion = 1)
-    {
+    public static function matchProperty(
+        $property,
+        $propertyValues,
+        $propertyMatchingVersion = 1,
+        $knownAbsentKeys = []
+    ) {
+        $key = $property["key"] ?? null;
+        $filterType = $property["type"] ?? null;
+        if (
+            in_array($filterType, ["person", "group"], true) &&
+            (is_string($key) || is_int($key)) &&
+            isset($knownAbsentKeys[$key]) &&
+            ($filterType === "group" || KnownAbsentKeys::appliesToPersonFilter($key))
+        ) {
+            // An operator the SDK doesn't implement stays inconclusive even for a known-absent key. Like the
+            // flags service, resolve without parsing, compiling or validating a present condition value.
+            $operator = $property["operator"] ?? "exact";
+            if (!in_array($operator, self::LOCALLY_SUPPORTED_OPERATORS, true)) {
+                throw new InconclusiveMatchException(
+                    "Unknown operator: " . $operator,
+                    reason: UnresolvedFlagReason::UNSUPPORTED_DEFINITION
+                );
+            }
+            // A value-requiring operator with an omitted or null condition value also stays inconclusive.
+            if (!in_array($operator, ["is_set", "is_not_set"], true) && ($property["value"] ?? null) === null) {
+                throw new InconclusiveMatchException(
+                    "Can't match a known-absent property without a condition value",
+                    reason: UnresolvedFlagReason::UNSUPPORTED_DEFINITION
+                );
+            }
+            return in_array($operator, self::KNOWN_ABSENT_MATCHING_OPERATORS, true);
+        }
+
         try {
             return FeatureFlag::matchPropertyValue($property, $propertyValues, $propertyMatchingVersion);
         } catch (InconclusiveMatchException $e) {
@@ -42,6 +97,34 @@ class FeatureFlag
             }
             throw $e;
         }
+    }
+
+    /**
+     * Throw an unsupported_definition error for a filter type that is not matched against the
+     * person or group properties the caller passes. Cohort and flag filters have their own
+     * matching. Any other type, such as `person_metadata` (a value the flags service reads from the
+     * persons table, not from person properties), cannot be evaluated locally: matching it against
+     * a caller property with the same key could disagree with the flags service. A missing, null,
+     * or empty type is a person filter.
+     *
+     * @param array<string, mixed> $property Feature flag property filter.
+     * @throws InconclusiveMatchException When the filter type cannot be evaluated locally.
+     */
+    private static function assertPropertyFilterTypeSupported($property): void
+    {
+        $type = $property["type"] ?? null;
+        if (in_array($type, [null, "", "person", "group"], true)) {
+            return;
+        }
+
+        throw new InconclusiveMatchException(
+            sprintf(
+                "Can't evaluate a '%s' filter on '%s' locally",
+                FeatureFlag::valueToString($type),
+                FeatureFlag::valueToString($property["key"] ?? "")
+            ),
+            reason: UnresolvedFlagReason::UNSUPPORTED_DEFINITION
+        );
     }
 
     /**
@@ -305,7 +388,8 @@ class FeatureFlag
         $flagsByKey = null,
         $evaluationCache = null,
         $distinctId = null,
-        $propertyMatchingVersion = 1
+        $propertyMatchingVersion = 1,
+        $knownAbsentKeys = []
     ) {
         return FeatureFlag::matchCohortForIdentity(
             $property,
@@ -313,22 +397,27 @@ class FeatureFlag
             $cohortProperties,
             $flagsByKey,
             $evaluationCache,
-            $distinctId,
             $propertyMatchingVersion,
-            false
+            null,
+            $knownAbsentKeys,
+            FeatureFlag::personEvaluationContext($distinctId, $propertyValues, $knownAbsentKeys)
         );
     }
 
-    /** @param int|string|null|false $identityAggregation See evaluateFlagDependencyForIdentity(). */
+    /**
+     * @param int|string|null $identityAggregation See matchFeatureFlagPropertiesForIdentity().
+     * @param array<string, mixed> $context See computeFlagInContext().
+     */
     private static function matchCohortForIdentity(
         $property,
         $propertyValues,
         $cohortProperties,
         $flagsByKey,
         &$evaluationCache,
-        $distinctId,
         $propertyMatchingVersion,
-        $identityAggregation
+        $identityAggregation,
+        array $knownAbsentKeys,
+        array $context
     ) {
         $cohortId = strval($property["value"]);
         if (!array_key_exists($cohortId, $cohortProperties)) {
@@ -345,9 +434,10 @@ class FeatureFlag
             $cohortProperties,
             $flagsByKey,
             $evaluationCache,
-            $distinctId,
             $propertyMatchingVersion,
-            $identityAggregation
+            $identityAggregation,
+            $knownAbsentKeys,
+            $context
         );
     }
 
@@ -372,7 +462,8 @@ class FeatureFlag
         $flagsByKey = null,
         $evaluationCache = null,
         $distinctId = null,
-        $propertyMatchingVersion = 1
+        $propertyMatchingVersion = 1,
+        $knownAbsentKeys = []
     ) {
         return FeatureFlag::matchPropertyGroupForIdentity(
             $propertyGroup,
@@ -380,22 +471,27 @@ class FeatureFlag
             $cohortProperties,
             $flagsByKey,
             $evaluationCache,
-            $distinctId,
             $propertyMatchingVersion,
-            false
+            null,
+            $knownAbsentKeys,
+            FeatureFlag::personEvaluationContext($distinctId, $propertyValues, $knownAbsentKeys)
         );
     }
 
-    /** @param int|string|null|false $identityAggregation See evaluateFlagDependencyForIdentity(). */
+    /**
+     * @param int|string|null $identityAggregation See matchFeatureFlagPropertiesForIdentity().
+     * @param array<string, mixed> $context See computeFlagInContext().
+     */
     private static function matchPropertyGroupForIdentity(
         $propertyGroup,
         $propertyValues,
         $cohortProperties,
         $flagsByKey,
         &$evaluationCache,
-        $distinctId,
         $propertyMatchingVersion,
-        $identityAggregation
+        $identityAggregation,
+        array $knownAbsentKeys,
+        array $context
     ) {
         if (!$propertyGroup) {
             return true;
@@ -421,9 +517,10 @@ class FeatureFlag
                         $cohortProperties,
                         $flagsByKey,
                         $evaluationCache,
-                        $distinctId,
                         $propertyMatchingVersion,
-                        $identityAggregation
+                        $identityAggregation,
+                        $knownAbsentKeys,
+                        $context
                     );
                     if ($propertyGroupType === 'AND') {
                         if (!$matches) {
@@ -463,23 +560,28 @@ class FeatureFlag
                             $cohortProperties,
                             $flagsByKey,
                             $evaluationCache,
-                            $distinctId,
                             $propertyMatchingVersion,
-                            $identityAggregation
+                            $identityAggregation,
+                            $knownAbsentKeys,
+                            $context
                         );
                     } elseif ($propType === 'flag') {
-                        $matches = FeatureFlag::evaluateFlagDependencyForIdentity(
+                        $matches = FeatureFlag::evaluateFlagDependencyInContext(
                             $prop,
                             $flagsByKey,
                             $evaluationCache,
-                            $distinctId,
-                            $propertyValues,
                             $cohortProperties,
                             $propertyMatchingVersion,
-                            $identityAggregation
+                            $context
                         );
                     } else {
-                        $matches = FeatureFlag::matchProperty($prop, $propertyValues, $propertyMatchingVersion);
+                        FeatureFlag::assertPropertyFilterTypeSupported($prop);
+                        $matches = FeatureFlag::matchProperty(
+                            $prop,
+                            $propertyValues,
+                            $propertyMatchingVersion,
+                            FeatureFlag::knownAbsentKeysForFilter($prop, $identityAggregation, $knownAbsentKeys)
+                        );
                     }
 
                     $negation = $prop["negation"] ?? false;
@@ -1172,14 +1274,97 @@ class FeatureFlag
         return min(100.0, max(0.0, (float) $exclusionPercentage));
     }
 
-    private static function hasActiveHoldout($holdout): bool
-    {
-        return (FeatureFlag::holdoutPercentage($holdout) ?? 0.0) > 0.0;
-    }
-
     private static function aggregationKey($aggregation): ?string
     {
         return is_null($aggregation) ? null : strval($aggregation);
+    }
+
+    /**
+     * The properties, aggregation and known-absent keys a condition's property filter reads. Like the flags
+     * service, a `person` filter reads the person in a group condition, and a `group` filter whose
+     * `group_type_index` names another group type reads that group type. Any other filter reads the condition's.
+     *
+     * @param array<string, mixed> $property Feature flag property filter.
+     * @param array<string, mixed> $properties Properties of the condition's aggregation.
+     * @param int|string|null $identityAggregation Aggregation of $properties: null for a person.
+     * @param array<string, true> $knownAbsentKeys Keys of $properties known to be absent, as array keys.
+     * @param array<string, mixed> $context See computeFlagInContext().
+     * @return array{0: array<string, mixed>, 1: int|string|null, 2: array<string, true>}
+     * @throws InconclusiveMatchException When the context the filter reads is missing or unknown.
+     */
+    private static function conditionFilterContext(
+        array $property,
+        $properties,
+        $identityAggregation,
+        array $knownAbsentKeys,
+        array $context
+    ): array {
+        $filterType = $property["type"] ?? null;
+        if ($filterType === "person" && !is_null($identityAggregation)) {
+            return [$context["personProperties"], null, $context["personKnownAbsentKeys"]];
+        }
+
+        $filterGroupIndex = $property["group_type_index"] ?? null;
+        // The flags service reads no properties for this filter, so its result can differ from any local read.
+        if ($filterType === "group" && is_null($filterGroupIndex) && is_null($identityAggregation)) {
+            throw new InconclusiveMatchException(
+                "Can't match a group filter without a group type index in a person condition",
+                reason: UnresolvedFlagReason::UNSUPPORTED_DEFINITION
+            );
+        }
+        if (
+            $filterType !== "group" || is_null($filterGroupIndex) ||
+            FeatureFlag::aggregationKey($filterGroupIndex) === FeatureFlag::aggregationKey($identityAggregation)
+        ) {
+            return [$properties, $identityAggregation, $knownAbsentKeys];
+        }
+
+        $groupName = $context["groupTypeMapping"][FeatureFlag::aggregationKey($filterGroupIndex)] ?? null;
+        if (is_null($groupName)) {
+            throw new InconclusiveMatchException(
+                "Group filter has unknown group type index",
+                reason: UnresolvedFlagReason::UNSUPPORTED_DEFINITION
+            );
+        }
+        $groupListing = $context["groupKnownAbsentKeys"][$groupName] ?? [];
+        if (
+            !FeatureFlag::hasUsableGroupKey($context["groups"], $groupName) ||
+            (!array_key_exists($groupName, $context["groupProperties"]) && $groupListing === [])
+        ) {
+            throw new InconclusiveMatchException(
+                "Can't match a group filter without its group",
+                reason: UnresolvedFlagReason::MISSING_CONTEXT
+            );
+        }
+        return [$context["groupProperties"][$groupName] ?? [], $filterGroupIndex, $groupListing];
+    }
+
+    /**
+     * The known-absent keys that apply to a property filter. Person keys apply only to `person` filters and
+     * group keys only to `group` filters on their own group type, or without a group type index. A
+     * `person_metadata` filter reads a persons-table field, so it, like any other filter type, never resolves
+     * from a listing.
+     *
+     * @param array<string, mixed> $property Feature flag property filter.
+     * @param int|string|null $keysAggregation Aggregation the keys belong to: null for person keys, a group type
+     *     index for group keys.
+     * @param array<string, true> $knownAbsentKeys Keys known to be absent, as array keys.
+     * @return array<string, true>
+     */
+    private static function knownAbsentKeysForFilter(array $property, $keysAggregation, array $knownAbsentKeys): array
+    {
+        $filterType = $property["type"] ?? null;
+        if (is_null($keysAggregation)) {
+            $applies = $filterType === "person";
+        } else {
+            // Like the flags service, a group filter without its own index reads the condition's group type.
+            $applies = $filterType === "group" && (
+                !isset($property["group_type_index"]) ||
+                FeatureFlag::aggregationKey($property["group_type_index"]) ===
+                    FeatureFlag::aggregationKey($keysAggregation)
+            );
+        }
+        return $applies ? $knownAbsentKeys : [];
     }
 
     /**
@@ -1247,6 +1432,9 @@ class FeatureFlag
      * @param array<string, array<string, mixed>> $groupProperties Group properties for evaluation.
      * @param array<string, string> $groupTypeMapping Mapping from group type index to group type name.
      * @param mixed $propertyMatchingVersion Definition snapshot selector; defaults to legacy matching.
+     * @param array<string, true> $knownAbsentKeys Keys of $properties known to be absent, as array keys.
+     * @param array<string, array<string, true>> $groupKnownAbsentKeys Group property keys known to be absent,
+     *     as array keys, by group type name.
      * @return bool|string False for disabled, true for enabled boolean flags, or variant key.
      * @throws RequiresServerEvaluationException When server-side data is required.
      * @throws InconclusiveMatchException When the flag cannot be evaluated locally.
@@ -1261,8 +1449,33 @@ class FeatureFlag
         $groups = [],
         $groupProperties = [],
         $groupTypeMapping = [],
-        $propertyMatchingVersion = 1
+        $propertyMatchingVersion = 1,
+        $knownAbsentKeys = [],
+        $groupKnownAbsentKeys = []
     ) {
+        $flagAggregation = ($flag["filters"] ?? [])["aggregation_group_type_index"] ?? null;
+        // For a group flag, $distinctId is the group key, so a person dependency has no person to evaluate.
+        $context = is_null($flagAggregation)
+            ? FeatureFlag::personEvaluationContext($distinctId, $properties, $knownAbsentKeys)
+            : FeatureFlag::personEvaluationContext(null, [], []);
+        $context["hasPerson"] = is_null($flagAggregation);
+        $context["groups"] = $groups ?? [];
+        $context["groupProperties"] = $groupProperties ?? [];
+        $context["groupTypeMapping"] = $groupTypeMapping ?? [];
+        // The group arguments are optional, so a group flag whose own group is missing from them was called
+        // without its groups, and a group dependency can't be resolved as false.
+        $ownGroupName = is_null($flagAggregation)
+            ? null
+            : $context["groupTypeMapping"][strval($flagAggregation)] ?? null;
+        $context["hasGroups"] = is_null($flagAggregation)
+            || (!is_null($ownGroupName) && array_key_exists($ownGroupName, $context["groups"]));
+        $context["groupKnownAbsentKeys"] = $groupKnownAbsentKeys;
+
+        $enrolled = FeatureFlag::matchFeatureEnrollment($flag, $context);
+        if (!is_null($enrolled)) {
+            return $enrolled;
+        }
+
         return FeatureFlag::matchFeatureFlagPropertiesForIdentity(
             $flag,
             $distinctId,
@@ -1270,19 +1483,344 @@ class FeatureFlag
             $cohorts,
             $flagsByKey,
             $evaluationCache,
-            $groups,
-            $groupProperties,
-            $groupTypeMapping,
             $propertyMatchingVersion,
-            ($flag["filters"] ?? [])["aggregation_group_type_index"] ?? null
+            $flagAggregation,
+            $knownAbsentKeys,
+            $context
         );
     }
 
     /**
-     * Same as matchFeatureFlagProperties, but bucketing by an identity whose aggregation is already known.
-     * Dependency recursion keeps the root flag's identity, which may differ from the dependency's own.
+     * Evaluate a flag locally from the top-level inputs of an evaluation, selecting its aggregation. Flag
+     * dependencies are evaluated from the same inputs, each with its own aggregation.
      *
-     * @param int|string|null $identityAggregation Null for a person, a group type index otherwise.
+     * @internal Used by Client; not part of the customer API.
+     * @param array<string, mixed> $flag Feature flag definition.
+     * @param string $distinctId Person distinct ID.
+     * @param array<string, mixed> $groups Group keys by group type name.
+     * @param array<string, mixed> $personProperties Person properties.
+     * @param array<string, array<string, mixed>> $groupProperties Group properties by group type name.
+     * @param array<string, mixed> $cohorts Local cohort definitions keyed by cohort ID.
+     * @param array<string, array<string, mixed>> $flagsByKey Local feature flag definitions keyed by key.
+     * @param array<string, string> $groupTypeMapping Mapping from group type index to group type name.
+     * @param mixed $propertyMatchingVersion Definition snapshot selector.
+     * @param array<string, true> $personKnownAbsentKeys Person property keys known to be absent, as array keys.
+     * @param array<string, array<string, true>> $groupKnownAbsentKeys Group property keys known to be absent,
+     *     as array keys, by group type name.
+     * @param string|null $deviceId Device ID for flags bucketed by device; when null or empty, the
+     *     `$device_id` person property is used.
+     * @return bool|string False for disabled, true for enabled boolean flags, or variant key.
+     * @throws RequiresServerEvaluationException When server-side data is required.
+     * @throws InconclusiveMatchException When the flag cannot be evaluated locally.
+     */
+    public static function computeFlagLocally(
+        array $flag,
+        string $distinctId,
+        array $groups,
+        array $personProperties,
+        array $groupProperties,
+        array $cohorts,
+        array $flagsByKey,
+        array $groupTypeMapping,
+        $propertyMatchingVersion,
+        array $personKnownAbsentKeys,
+        array $groupKnownAbsentKeys,
+        ?string $deviceId = null
+    ): bool|string {
+        if (!($flag["active"] ?? false)) {
+            return false;
+        }
+
+        if ($flag["ensure_experience_continuity"] ?? false) {
+            throw new InconclusiveMatchException(
+                "Flag has experience continuity enabled",
+                reason: UnresolvedFlagReason::EXPERIENCE_CONTINUITY
+            );
+        }
+
+        $evaluationCache = [];
+        return FeatureFlag::computeFlagInContext(
+            $flag,
+            $cohorts,
+            $flagsByKey,
+            $evaluationCache,
+            $propertyMatchingVersion,
+            [
+                "hasPerson" => true,
+                "hasGroups" => true,
+                "distinctId" => $distinctId,
+                "deviceId" => FeatureFlag::resolveDeviceId($deviceId, $personProperties),
+                "groups" => $groups,
+                "personProperties" => FeatureFlag::personPropertiesWithDistinctId($personProperties, $distinctId),
+                "groupProperties" => $groupProperties,
+                "groupTypeMapping" => $groupTypeMapping,
+                "personKnownAbsentKeys" => $personKnownAbsentKeys,
+                "groupKnownAbsentKeys" => $groupKnownAbsentKeys,
+                "dependencyDepth" => 0,
+                "dependencyEvaluations" => FeatureFlag::dependencyEvaluationCounter(),
+            ]
+        );
+    }
+
+    /**
+     * Evaluate a flag from the top-level inputs with the property context and bucketing identifier of its
+     * own aggregation. Without a usable key for the flag's group, the conditions aggregated by that group
+     * are skipped and the other conditions still run, unless the groups are unknown or a holdout needs the key.
+     *
+     * @param array{
+     *     hasPerson: bool,
+     *     hasGroups: bool,
+     *     distinctId: string|null,
+     *     deviceId: string|null,
+     *     groups: array<string, mixed>,
+     *     personProperties: array<string, mixed>,
+     *     groupProperties: array<string, array<string, mixed>>,
+     *     groupTypeMapping: array<string, string>,
+     *     personKnownAbsentKeys: array<string, true>,
+     *     groupKnownAbsentKeys: array<string, array<string, true>>,
+     *     dependencyDepth: int,
+     *     dependencyEvaluations: \stdClass
+     * } $context The top-level inputs of the evaluation, the depth of the flag in the dependency graph, and
+     *     the dependency evaluations shared by the whole evaluation (see dependencyEvaluationCounter()).
+     */
+    private static function computeFlagInContext(
+        array $flag,
+        $cohorts,
+        $flagsByKey,
+        &$evaluationCache,
+        $propertyMatchingVersion,
+        array $context
+    ): bool|string {
+        $enrolled = FeatureFlag::matchFeatureEnrollment($flag, $context);
+        if (!is_null($enrolled)) {
+            return $enrolled;
+        }
+
+        $flagAggregation = ($flag["filters"] ?? [])["aggregation_group_type_index"] ?? null;
+
+        if (is_null($flagAggregation)) {
+            if (!$context["hasPerson"]) {
+                throw new InconclusiveMatchException(
+                    "Can't evaluate a person flag without a person distinct id",
+                    reason: UnresolvedFlagReason::MISSING_CONTEXT
+                );
+            }
+
+            return FeatureFlag::matchFeatureFlagPropertiesForIdentity(
+                $flag,
+                $context["distinctId"],
+                $context["personProperties"],
+                $cohorts,
+                $flagsByKey,
+                $evaluationCache,
+                $propertyMatchingVersion,
+                null,
+                $context["personKnownAbsentKeys"],
+                $context
+            );
+        }
+
+        $groupName = $context["groupTypeMapping"][strval($flagAggregation)] ?? null;
+        if (is_null($groupName)) {
+            throw new InconclusiveMatchException(
+                "Flag has unknown group type index",
+                reason: UnresolvedFlagReason::UNSUPPORTED_DEFINITION
+            );
+        }
+
+        if (!FeatureFlag::hasUsableGroupKey($context["groups"], $groupName)) {
+            if (!$context["hasGroups"]) {
+                throw new InconclusiveMatchException(
+                    "Can't evaluate a group flag without the groups of the evaluation",
+                    reason: UnresolvedFlagReason::MISSING_CONTEXT
+                );
+            }
+            // The flags service buckets a holdout by the flag-level group key, so without one its
+            // membership is unknown.
+            if ((FeatureFlag::holdoutPercentage(($flag["filters"] ?? [])["holdout"] ?? null) ?? 0.0) > 0.0) {
+                throw FeatureFlag::holdoutMissingIdentityException(
+                    "Can't evaluate the holdout of a group flag without its group key",
+                    $flag,
+                    $flagsByKey,
+                    $cohorts,
+                    $context
+                );
+            }
+
+            // A null group key skips every condition aggregated by the flag's group; other conditions still run.
+            return FeatureFlag::matchFeatureFlagPropertiesForIdentity(
+                $flag,
+                null,
+                [],
+                $cohorts,
+                $flagsByKey,
+                $evaluationCache,
+                $propertyMatchingVersion,
+                $flagAggregation,
+                [],
+                $context
+            );
+        }
+
+        return FeatureFlag::matchFeatureFlagPropertiesForIdentity(
+            $flag,
+            $context["groups"][$groupName],
+            $context["groupProperties"][$groupName] ?? [],
+            $cohorts,
+            $flagsByKey,
+            $evaluationCache,
+            $propertyMatchingVersion,
+            $flagAggregation,
+            $context["groupKnownAbsentKeys"][$groupName] ?? [],
+            $context
+        );
+    }
+
+    /**
+     * An early access feature returns the person's enrollment before the holdout and release conditions,
+     * for a group flag too. Like the flags service, only true and "true" mean enrolled; any other supplied
+     * value, null included, means opted out.
+     *
+     * @param array<string, mixed> $context See computeFlagInContext().
+     * @return bool|null Null when the flag has no enrollment, or the enrollment key is listed as known
+     *     absent, so evaluation continues as for a person without the property.
+     * @throws InconclusiveMatchException When the enrollment property was not supplied.
+     */
+    private static function matchFeatureEnrollment(array $flag, array $context): ?bool
+    {
+        if ((($flag["filters"] ?? [])["feature_enrollment"] ?? null) !== true) {
+            return null;
+        }
+
+        // matchFeatureFlagProperties() keeps no person context for a group flag, so it can't read the
+        // person's enrollment there.
+        if (!$context["hasPerson"]) {
+            throw new InconclusiveMatchException(
+                "Can't read the person's feature enrollment of a group flag without person context",
+                reason: UnresolvedFlagReason::UNSUPPORTED_DEFINITION
+            );
+        }
+
+        $enrollmentKey = "\$feature_enrollment/" . ($flag["key"] ?? "");
+        if (isset($context["personKnownAbsentKeys"][$enrollmentKey])) {
+            return null;
+        }
+
+        // Omitted properties don't prove the person has no stored enrollment, so only the flags service knows.
+        if (!array_key_exists($enrollmentKey, $context["personProperties"])) {
+            throw new InconclusiveMatchException(
+                "Flag has feature enrollment and '{$enrollmentKey}' was not passed",
+                reason: UnresolvedFlagReason::MISSING_CONTEXT
+            );
+        }
+
+        $enrollment = $context["personProperties"][$enrollmentKey];
+        return $enrollment === true || $enrollment === "true";
+    }
+
+    /**
+     * Like the flags service, only a non-empty string or a number is a group key. Any other value counts as
+     * no key for the group type, so it is never used for bucketing.
+     *
+     * @param array<string, mixed> $groups Group keys by group type name.
+     */
+    private static function hasUsableGroupKey(array $groups, string $groupName): bool
+    {
+        $groupKey = $groups[$groupName] ?? null;
+        return (is_string($groupKey) && $groupKey !== '') || is_int($groupKey) || is_float($groupKey);
+    }
+
+    /**
+     * Like the flags service, the device id of an evaluation is the explicit device id when it is a non-empty
+     * string, otherwise the `$device_id` person property when that is a non-empty string.
+     *
+     * @param array<string, mixed> $personProperties
+     */
+    private static function resolveDeviceId(?string $deviceId, array $personProperties): ?string
+    {
+        if (!is_null($deviceId) && $deviceId !== '') {
+            return $deviceId;
+        }
+        $deviceProperty = $personProperties['$device_id'] ?? null;
+        return is_string($deviceProperty) && $deviceProperty !== '' ? $deviceProperty : null;
+    }
+
+    /**
+     * Only the exact `bucketing_identifier` "device_id" buckets a flag's person conditions by device id. Like
+     * other SDKs, the field is read from the flag, or from its filters when the flag doesn't set it.
+     *
+     * @param array<string, mixed> $flag Feature flag definition.
+     */
+    private static function isDeviceBucketed(array $flag): bool
+    {
+        $bucketingIdentifier = $flag["bucketing_identifier"] ?? null;
+        if (is_null($bucketingIdentifier) || $bucketingIdentifier === '') {
+            $bucketingIdentifier = ($flag["filters"] ?? [])["bucketing_identifier"] ?? null;
+        }
+        return $bucketingIdentifier === "device_id";
+    }
+
+    /**
+     * The person properties of an evaluation, with the distinct id as the distinct_id property unless one
+     * is supplied. Built once per evaluation, so dependencies share the map instead of copying it.
+     *
+     * @param array<string, mixed> $personProperties
+     * @return array<string, mixed>
+     */
+    private static function personPropertiesWithDistinctId(array $personProperties, $distinctId): array
+    {
+        if (!is_null($distinctId) && !array_key_exists("distinct_id", $personProperties)) {
+            $personProperties["distinct_id"] = $distinctId;
+        }
+        return $personProperties;
+    }
+
+    /**
+     * The top-level inputs of a public helper that only receives person inputs.
+     *
+     * @param array<string, true> $personKnownAbsentKeys
+     * @return array<string, mixed> See computeFlagInContext().
+     */
+    private static function personEvaluationContext($distinctId, $personProperties, array $personKnownAbsentKeys): array
+    {
+        return [
+            "hasPerson" => true,
+            "hasGroups" => true,
+            "distinctId" => $distinctId,
+            "deviceId" => FeatureFlag::resolveDeviceId(null, $personProperties ?? []),
+            "groups" => [],
+            "personProperties" => FeatureFlag::personPropertiesWithDistinctId($personProperties ?? [], $distinctId),
+            "groupProperties" => [],
+            "groupTypeMapping" => [],
+            "personKnownAbsentKeys" => $personKnownAbsentKeys,
+            "groupKnownAbsentKeys" => [],
+            "dependencyDepth" => 0,
+            "dependencyEvaluations" => FeatureFlag::dependencyEvaluationCounter(),
+        ];
+    }
+
+    /**
+     * Counts the dependency evaluations of one top-level evaluation. An object, so every copy of the
+     * context shares it.
+     *
+     * @return \stdClass{count: int}
+     */
+    private static function dependencyEvaluationCounter(): \stdClass
+    {
+        $counter = new \stdClass();
+        $counter->count = 0;
+        return $counter;
+    }
+
+    /**
+     * Match a flag with the properties and bucketing identifier of an aggregation already selected.
+     *
+     * @param string|int|float|null $distinctId Bucketing identifier of $identityAggregation; null for a group
+     *     without a usable key, which skips the conditions aggregated by that group.
+     * @param int|string|null $identityAggregation Aggregation of $distinctId and $properties: null for a
+     *     person, a group type index otherwise.
+     * @param array<string, true> $knownAbsentKeys Keys of $properties known to be absent, as array keys.
+     * @param array<string, mixed> $context See computeFlagInContext().
      */
     private static function matchFeatureFlagPropertiesForIdentity(
         $flag,
@@ -1291,16 +1829,39 @@ class FeatureFlag
         $cohorts,
         $flagsByKey,
         &$evaluationCache,
-        $groups,
-        $groupProperties,
-        $groupTypeMapping,
         $propertyMatchingVersion,
-        $identityAggregation
+        $identityAggregation,
+        array $knownAbsentKeys,
+        array $context
     ) {
         $flagFilters = $flag["filters"] ?? [];
 
+        $isDeviceBucketed = FeatureFlag::isDeviceBucketed($flag);
+        $deviceId = $context["deviceId"] ?? null;
+
         // Experiment holdouts win over every release condition, variant override, and rollout.
-        $holdoutVariant = FeatureFlag::matchHoldout($flagFilters["holdout"] ?? null, $distinctId);
+        // Without a group key, computeFlagInContext() already rejected a holdout above 0%.
+        $holdoutBucketing = $distinctId;
+        if (is_null($identityAggregation) && $isDeviceBucketed) {
+            // A person flag bucketed by device holds out device ids, so without one membership is unknown,
+            // as for a group holdout without its group key. A 0% holdout excludes no one.
+            if (
+                is_null($deviceId) &&
+                (FeatureFlag::holdoutPercentage($flagFilters["holdout"] ?? null) ?? 0.0) > 0.0
+            ) {
+                throw FeatureFlag::holdoutMissingIdentityException(
+                    "Can't evaluate the holdout of a device-bucketed flag without a device id",
+                    $flag,
+                    $flagsByKey,
+                    $cohorts,
+                    $context
+                );
+            }
+            $holdoutBucketing = $deviceId ?? $distinctId;
+        }
+        $holdoutVariant = is_null($distinctId) && !is_null($identityAggregation)
+            ? null
+            : FeatureFlag::matchHoldout($flagFilters["holdout"] ?? null, $holdoutBucketing);
         if (!is_null($holdoutVariant)) {
             return $holdoutVariant;
         }
@@ -1309,58 +1870,101 @@ class FeatureFlag
         $flagAggregation = $flagFilters["aggregation_group_type_index"] ?? null;
         $earlyExitEnabled = $flagFilters["early_exit"] ?? false;
         $inconclusiveReason = null;
-        $groupEvaluationCaches = [];
+        $groups = $context["groups"];
+        $groupProperties = $context["groupProperties"];
 
         foreach ($flagConditions as $condition) {
             try {
-                // Per-condition aggregation overrides only when the condition explicitly
-                // sets its own aggregation_group_type_index (mixed targeting). When absent,
-                // use the properties/bucketing already resolved by the caller.
+                // A condition's own aggregation_group_type_index, even an explicit null (a person
+                // condition), overrides the flag-level aggregation. When absent, the condition uses the
+                // properties/bucketing already resolved by the caller.
                 $hasConditionAggregation = array_key_exists("aggregation_group_type_index", $condition);
                 $conditionAggregation = $hasConditionAggregation
                     ? $condition["aggregation_group_type_index"]
                     : $flagAggregation;
 
                 $effectiveProperties = $properties;
+                $effectiveKnownAbsentKeys = $knownAbsentKeys;
                 $effectiveBucketing = $distinctId;
                 $effectiveAggregation = $identityAggregation;
-                $conditionEvaluationCache = &$evaluationCache;
 
-                // Mixed-override path: condition-level aggregation differs from flag-level.
-                // This assumes flag-level aggregation is null for mixed flags.
-                if ($conditionAggregation !== $flagAggregation) {
-                    if (!is_null($conditionAggregation)) {
-                        $groupName = $groupTypeMapping[strval($conditionAggregation)] ?? null;
-                        if (is_null($groupName) || !array_key_exists($groupName, $groups)) {
-                            continue;
-                        }
-                        if (!array_key_exists($groupName, $groupProperties)) {
-                            $inconclusiveReason = FeatureFlag::pickUnresolvedReason(
-                                $inconclusiveReason,
-                                UnresolvedFlagReason::MISSING_CONTEXT
-                            );
-                            continue;
-                        }
-                        $effectiveProperties = $groupProperties[$groupName];
-                        $effectiveBucketing = $groups[$groupName];
-                        $effectiveAggregation = $conditionAggregation;
-                        // Dependency results depend on the bucketing identity, so each group keeps its own.
-                        $groupEvaluationCaches[$groupName] ??= is_null($evaluationCache) ? null : [];
-                        $conditionEvaluationCache = &$groupEvaluationCaches[$groupName];
+                if (
+                    FeatureFlag::aggregationKey($conditionAggregation) ===
+                        FeatureFlag::aggregationKey($identityAggregation)
+                ) {
+                    // Like the flags service, a group condition without its group key is skipped.
+                    if (is_null($distinctId) && !is_null($identityAggregation)) {
+                        continue;
+                    }
+                } elseif (is_null($conditionAggregation)) {
+                    // A person condition in a group flag.
+                    if (!$context["hasPerson"]) {
+                        $inconclusiveReason = FeatureFlag::pickUnresolvedReason(
+                            $inconclusiveReason,
+                            UnresolvedFlagReason::MISSING_CONTEXT
+                        );
+                        continue;
+                    }
+                    $effectiveProperties = $context["personProperties"];
+                    $effectiveKnownAbsentKeys = $context["personKnownAbsentKeys"];
+                    $effectiveBucketing = $context["distinctId"];
+                    $effectiveAggregation = null;
+                } else {
+                    $groupName = $context["groupTypeMapping"][strval($conditionAggregation)] ?? null;
+                    if (is_null($groupName) || !FeatureFlag::hasUsableGroupKey($groups, $groupName)) {
+                        continue;
+                    }
+                    $groupListing = $context["groupKnownAbsentKeys"][$groupName] ?? [];
+                    // A listing makes a missing property map an empty one: listed keys are absent, and
+                    // any other key stays inconclusive when a filter reads it.
+                    if (!array_key_exists($groupName, $groupProperties) && $groupListing === []) {
+                        $inconclusiveReason = FeatureFlag::pickUnresolvedReason(
+                            $inconclusiveReason,
+                            UnresolvedFlagReason::MISSING_CONTEXT
+                        );
+                        continue;
+                    }
+                    $effectiveProperties = $groupProperties[$groupName] ?? [];
+                    $effectiveKnownAbsentKeys = $groupListing;
+                    $effectiveBucketing = $groups[$groupName];
+                    $effectiveAggregation = $conditionAggregation;
+                }
+
+                // Like the flags service, only person conditions bucket by device id. Without one, a
+                // person condition is never bucketed by the distinct id instead: whatever its rollout or
+                // variants, it is inconclusive once its filters match. isConditionMatch() reads the
+                // filters first, so a filter mismatch or a higher-precedence filter reason still applies.
+                $missingDeviceId = false;
+                if (is_null($effectiveAggregation) && $isDeviceBucketed) {
+                    if (!is_null($deviceId)) {
+                        $effectiveBucketing = $deviceId;
+                    } else {
+                        $missingDeviceId = true;
                     }
                 }
 
                 $matchResult = FeatureFlag::isConditionMatch(
                     $flag,
-                    $effectiveBucketing,
+                    $missingDeviceId ? null : $effectiveBucketing,
                     $condition,
                     $effectiveProperties,
                     $cohorts,
                     $flagsByKey,
-                    $conditionEvaluationCache,
+                    $evaluationCache,
                     $propertyMatchingVersion,
-                    $effectiveAggregation
+                    $effectiveAggregation,
+                    $effectiveKnownAbsentKeys,
+                    $context
                 );
+
+                if ($matchResult === ConditionMatch::Match && $missingDeviceId) {
+                    // The filters matched, but the condition needs the device id.
+                    $inconclusiveReason = FeatureFlag::pickUnresolvedReason(
+                        $inconclusiveReason,
+                        UnresolvedFlagReason::MISSING_CONTEXT
+                    );
+                    continue;
+                }
 
                 if ($matchResult === ConditionMatch::Match) {
                     $variantOverride = $condition["variant"] ?? null;
@@ -1369,7 +1973,7 @@ class FeatureFlag
                         return $variant["key"];
                     }, $flagVariants);
 
-                    if ($variantOverride && in_array($variantOverride, $variantKeys)) {
+                    if (!is_null($variantOverride) && in_array($variantOverride, $variantKeys, true)) {
                         return $variantOverride;
                     } else {
                         return FeatureFlag::getMatchingVariant($flag, $effectiveBucketing) ?? true;
@@ -1430,7 +2034,9 @@ class FeatureFlag
         $flagsByKey,
         &$evaluationCache,
         $propertyMatchingVersion,
-        $identityAggregation
+        $identityAggregation,
+        array $knownAbsentKeys,
+        array $context
     ): ConditionMatch {
         $rolloutPercentage = array_key_exists("rollout_percentage", $condition)
             ? $condition["rollout_percentage"] : null;
@@ -1444,29 +2050,47 @@ class FeatureFlag
                 $propertyType = $property['type'] ?? null;
                 try {
                     if ($propertyType == 'cohort') {
+                        // Like the flags service, cohort filters read the person whatever the condition aggregates.
                         $matches = FeatureFlag::matchCohortForIdentity(
                             $property,
-                            $properties,
+                            $context["personProperties"],
                             $cohorts,
                             $flagsByKey,
                             $evaluationCache,
-                            $distinctId,
                             $propertyMatchingVersion,
-                            $identityAggregation
+                            null,
+                            $context["personKnownAbsentKeys"],
+                            $context
                         );
                     } elseif ($propertyType == 'flag') {
-                        $matches = FeatureFlag::evaluateFlagDependencyForIdentity(
+                        $matches = FeatureFlag::evaluateFlagDependencyInContext(
                             $property,
                             $flagsByKey,
                             $evaluationCache,
-                            $distinctId,
-                            $properties,
                             $cohorts,
                             $propertyMatchingVersion,
-                            $identityAggregation
+                            $context
                         );
                     } else {
-                        $matches = FeatureFlag::matchProperty($property, $properties, $propertyMatchingVersion);
+                        FeatureFlag::assertPropertyFilterTypeSupported($property);
+                        [$filterProperties, $filterAggregation, $filterKnownAbsentKeys] =
+                            FeatureFlag::conditionFilterContext(
+                                $property,
+                                $properties,
+                                $identityAggregation,
+                                $knownAbsentKeys,
+                                $context
+                            );
+                        $matches = FeatureFlag::matchProperty(
+                            $property,
+                            $filterProperties,
+                            $propertyMatchingVersion,
+                            FeatureFlag::knownAbsentKeysForFilter(
+                                $property,
+                                $filterAggregation,
+                                $filterKnownAbsentKeys
+                            )
+                        );
                     }
                 } catch (RequiresServerEvaluationException $e) {
                     // Fall back to the server only when this is the first filter that could not be
@@ -1517,11 +2141,51 @@ class FeatureFlag
             }
         }
 
+        if (is_null($distinctId)) {
+            // A device-bucketed person condition without a device id.
+            throw new InconclusiveMatchException(
+                "Can't bucket a device-bucketed condition without a device id",
+                reason: UnresolvedFlagReason::MISSING_CONTEXT
+            );
+        }
+
         if (!is_null($rolloutPercentage) && FeatureFlag::hash($featureFlag["key"], $distinctId) > ($rolloutPercentage / 100)) { //phpcs:ignore
             return ConditionMatch::OutOfRolloutBound;
         }
 
         return ConditionMatch::Match;
+    }
+
+    /**
+     * The error for a holdout whose identity, a device id or group key, is missing. A cause in the flag's
+     * definition outranks the missing identity.
+     *
+     * @param array<string, mixed> $flag Feature flag definition.
+     * @param array<string, mixed> $context See computeFlagInContext().
+     */
+    private static function holdoutMissingIdentityException(
+        string $message,
+        array $flag,
+        $flagsByKey,
+        $cohorts,
+        array $context
+    ): InconclusiveMatchException {
+        $reason = UnresolvedFlagReason::MISSING_CONTEXT;
+        try {
+            $definitionReason = FeatureFlag::getDefinitionUnresolvedReason(
+                $flag,
+                $flagsByKey ?? [],
+                $cohorts ?? [],
+                $context["groupTypeMapping"]
+            );
+        } catch (\Throwable $lookupError) {
+            // A malformed filter must not stop the server fallback.
+            $definitionReason = null;
+        }
+        if ($definitionReason !== null) {
+            $reason = FeatureFlag::pickUnresolvedReason($reason, $definitionReason);
+        }
+        return new InconclusiveMatchException($message, reason: $reason);
     }
 
     /**
@@ -1730,33 +2394,32 @@ class FeatureFlag
         $distinctId,
         $properties,
         $cohortProperties,
-        $propertyMatchingVersion = 1
+        $propertyMatchingVersion = 1,
+        $knownAbsentKeys = []
     ) {
-        return FeatureFlag::evaluateFlagDependencyForIdentity(
+        return FeatureFlag::evaluateFlagDependencyInContext(
             $property,
             $flagsByKey,
             $evaluationCache,
-            $distinctId,
-            $properties,
             $cohortProperties,
             $propertyMatchingVersion,
-            false
+            FeatureFlag::personEvaluationContext($distinctId, $properties, $knownAbsentKeys)
         );
     }
 
     /**
-     * @param int|string|null|false $identityAggregation Aggregation of the identity being bucketed (null for a
-     *     person, a group type index otherwise). False means unknown and skips the holdout aggregation guard.
+     * Evaluate the referenced flag as if it were evaluated directly with the top-level inputs, with its own
+     * aggregation, and compare the result with the expected value.
+     *
+     * @param array<string, mixed> $context See computeFlagInContext().
      */
-    private static function evaluateFlagDependencyForIdentity(
+    private static function evaluateFlagDependencyInContext(
         $property,
         $flagsByKey,
         &$evaluationCache,
-        $distinctId,
-        $properties,
         $cohortProperties,
         $propertyMatchingVersion,
-        $identityAggregation
+        array $context
     ) {
         if ($flagsByKey === null || $evaluationCache === null) {
             throw new InconclusiveMatchException(
@@ -1776,7 +2439,7 @@ class FeatureFlag
         // Check if we've already evaluated this flag
         if (!array_key_exists($depFlagKey, $evaluationCache)) {
             $depFlag = $flagsByKey[$depFlagKey];
-            // Same order as Client::computeFlagLocally: an inactive flag is false whatever its
+            // Same order as computeFlagLocally(): an inactive flag is false whatever its
             // experience continuity setting.
             if (!($depFlag["active"] ?? false)) {
                 $evaluationCache[$depFlagKey] = false;
@@ -1790,38 +2453,27 @@ class FeatureFlag
                     reason: UnresolvedFlagReason::UNRESOLVED_DEPENDENCY
                 );
             } else {
-                // Holdout bucketing uses the evaluated identity, which can't be resolved for a
-                // dependency aggregated differently, so defer to server evaluation.
-                $depFilters = $depFlag["filters"] ?? [];
+                $context["dependencyDepth"]++;
+                $context["dependencyEvaluations"]->count++;
                 if (
-                    $identityAggregation !== false &&
-                    FeatureFlag::hasActiveHoldout($depFilters["holdout"] ?? null) &&
-                    FeatureFlag::aggregationKey($depFilters["aggregation_group_type_index"] ?? null) !==
-                        FeatureFlag::aggregationKey($identityAggregation)
+                    $context["dependencyDepth"] > self::MAX_DEPENDENCY_DEPTH ||
+                    $context["dependencyEvaluations"]->count > self::MAX_DEPENDENCY_EVALUATIONS
                 ) {
                     throw new InconclusiveMatchException(
-                        sprintf(
-                            "Cannot evaluate flag dependency '%s' with a holdout aggregated differently from the dependent flag", //phpcs:ignore
-                            $depFlagKey
-                        ),
-                        reason: UnresolvedFlagReason::UNSUPPORTED_DEFINITION
+                        sprintf("Cannot evaluate flag dependency '%s' - dependency graph is too large", $depFlagKey),
+                        reason: UnresolvedFlagReason::UNRESOLVED_DEPENDENCY
                     );
                 }
 
                 // Recursively evaluate the dependency
                 try {
-                    $depResult = FeatureFlag::matchFeatureFlagPropertiesForIdentity(
+                    $depResult = FeatureFlag::computeFlagInContext(
                         $depFlag,
-                        $distinctId,
-                        $properties,
                         $cohortProperties,
                         $flagsByKey,
                         $evaluationCache,
-                        [],
-                        [],
-                        [],
                         $propertyMatchingVersion,
-                        $identityAggregation
+                        $context
                     );
                     $evaluationCache[$depFlagKey] = $depResult;
                 } catch (RequiresServerEvaluationException $e) {
@@ -1975,6 +2627,10 @@ class FeatureFlag
         }
 
         $flagFilters = $flag["filters"] ?? [];
+        // Enrollment decides the flag before its aggregation and release conditions are read.
+        if (($flagFilters["feature_enrollment"] ?? null) === true) {
+            return null;
+        }
         $aggregation = $flagFilters["aggregation_group_type_index"] ?? null;
         if (!is_null($aggregation) && is_null($groupTypeMapping[strval($aggregation)] ?? null)) {
             return UnresolvedFlagReason::UNSUPPORTED_DEFINITION;
@@ -2037,6 +2693,7 @@ class FeatureFlag
         }
 
         try {
+            FeatureFlag::assertPropertyFilterTypeSupported($property);
             FeatureFlag::assertFilterSupported($property);
             return false;
         } catch (InconclusiveMatchException $e) {
