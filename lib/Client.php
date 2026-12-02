@@ -241,6 +241,8 @@ class Client implements FeatureFlagEvaluationsHost
 
     private bool $disabled;
 
+    private bool $initialFlagLoadPending = false;
+
     /**
      * @var array<string, bool>
      */
@@ -391,12 +393,16 @@ class Client implements FeatureFlagEvaluationsHost
 
         // Populate featureflags and grouptypemapping if possible
         if (
-            !$this->isDisabled()
+            $this->enabled
             && count($this->featureFlags) == 0
             && ($this->secretKey !== null || $this->flagDefinitionCacheProvider !== null)
             && $loadFeatureFlags
         ) {
-            $this->loadFlags();
+            if ($this->disabled) {
+                $this->initialFlagLoadPending = true;
+            } else {
+                $this->loadFlags();
+            }
         }
     }
 
@@ -543,13 +549,18 @@ class Client implements FeatureFlagEvaluationsHost
      *
      * While disabled, capture(), captureException(), identify(), groupIdentify(), alias() and raw()
      * drop the call and return false, flag evaluation returns defaults without a request, and no
-     * flag definitions, remote config or email are fetched or sent. Events accepted before
+     * flag definitions, remote config or email are fetched or sent. A client built with the
+     * `disabled` option loads its flag definitions the first time it is enabled. Events accepted before
      * disabling stay queued and are still delivered by flush() and shutdown(). A client with no
      * project API key stays disabled whatever this is set to.
      */
     public function setDisabled(bool $disabled): void
     {
         $this->disabled = $disabled;
+        if (!$this->isDisabled() && $this->initialFlagLoadPending) {
+            $this->initialFlagLoadPending = false;
+            $this->loadFlags();
+        }
     }
 
     /**

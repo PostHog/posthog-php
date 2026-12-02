@@ -108,6 +108,24 @@ class DisabledClientTest extends TestCase
         self::assertSame(['resumed'], array_column($this->deliveredEvents(), 'event'));
     }
 
+    public function testClientStartedDisabledLoadsFlagDefinitionsOnceWhenEnabled(): void
+    {
+        $this->makeClient(options: ['disabled' => true]);
+        self::assertSame([], $this->http_client->calls ?? []);
+
+        $this->client->setDisabled(false);
+        $this->client->setDisabled(true);
+        $this->client->setDisabled(false);
+
+        $paths = array_column($this->http_client->calls ?? [], 'path');
+        self::assertCount(1, $paths);
+        self::assertStringStartsWith('/flags/definitions', $paths[0]);
+        self::assertTrue(
+            $this->client->evaluateFlags('user-1', personProperties: ['region' => 'USA'], onlyEvaluateLocally: true)
+                ->isEnabled('person-flag')
+        );
+    }
+
     public function testReEnablingResumesCapture(): void
     {
         $this->client->setDisabled(true);

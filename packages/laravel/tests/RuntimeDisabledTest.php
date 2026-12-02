@@ -106,4 +106,14 @@ class RuntimeDisabledTest extends TestCase
         $this->assertSame($snapshot, Facade::evaluateFlags('user'));
         $fake->assertCaptured('recorded');
     }
+
+    public function testFakeStartsFromTheSdkDisabledOption(): void
+    {
+        $this->app['config']->set('posthog.sdk.disabled', true);
+        $fake = Facade::fake();
+
+        $this->assertTrue(Facade::isDisabled());
+        $this->assertFalse(Facade::capture('ignored', [], 'user'));
+        $fake->assertNothingCaptured();
+    }
 }
