@@ -14,6 +14,8 @@ use Symfony\Component\Clock\Clock;
 final class EmailReplies
 {
     private const MAX_RETRY_AFTER_SECONDS = 31_536_000;
+    // DATE_RFC7231 is deprecated as of PHP 8.5.
+    private const HTTP_DATE_FORMAT = 'D, d M Y H:i:s \G\M\T';
 
     /**
      * @return array<string, mixed> The answer's JSON object, or no fields when it isn't one.
@@ -96,7 +98,7 @@ final class EmailReplies
 
     private static function httpDateInUtc(string $value): ?DateTimeImmutable
     {
-        return DateTimeImmutable::createFromFormat(DATE_RFC7231, $value, new DateTimeZone('UTC')) ?: null;
+        return DateTimeImmutable::createFromFormat(self::HTTP_DATE_FORMAT, $value, new DateTimeZone('UTC')) ?: null;
     }
 
     private static function epochSecondsAsFloat(DateTimeImmutable $time): float

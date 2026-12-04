@@ -9,14 +9,18 @@ use PostHog\Client;
 use PostHog\ContextScope;
 use PostHog\FeatureFlagEvaluations;
 use PostHog\FeatureFlagResult;
+use PostHog\Internal\KnownAbsentKeys;
 use PostHog\Laravel\Delivery\QueuedConsumer;
 use Throwable;
 
 class PostHog
 {
-    public const VERSION = '0.5.2';
+    public const VERSION = '0.8.1';
 
     private ?Client $client = null;
+    private ?bool $disabled = null;
+    /** @var list<array{?bool, ?bool}> Manager override, then the client's own state when it existed. */
+    private array $disabledScopes = [];
     private ?int $definitionsLoadedAt = null;
 
     public function __construct(protected Container $app)
@@ -24,6 +28,62 @@ class PostHog
     }
 
     public function enabled(): bool
+    {
+        return $this->configured() && !($this->client?->isDisabled() ?? $this->disabledSetting());
+    }
+
+    /**
+     * Turn PostHog off or back on for the rest of the current request, job or command. The manager
+     * is scoped, so Octane and queue workers start each request or job with the configured state.
+     * While disabled, nothing is captured, autocapture and context collection stop, and flag
+     * evaluation returns defaults. Use `posthog.enabled` to turn PostHog off for every request.
+     */
+    public function setDisabled(bool $disabled): void
+    {
+        $this->applyDisabled($disabled);
+    }
+
+    /**
+     * Also true when `posthog.enabled` is false or there is no project token, which setDisabled(false)
+     * can't change.
+     */
+    public function isDisabled(): bool
+    {
+        return !$this->enabled();
+    }
+
+    /** @internal Save the caller's runtime disabled state when a command or synchronous job starts. */
+    public function enterDisabledScope(): void
+    {
+        $this->disabledScopes[] = [$this->disabled, $this->client?->isDisabled()];
+    }
+
+    /** @internal Restore the caller's runtime disabled state when that command or job ends. */
+    public function leaveDisabledScope(): void
+    {
+        if ($this->disabledScopes !== []) {
+            [$disabled, $clientDisabled] = array_pop($this->disabledScopes);
+            $this->applyDisabled($disabled, $clientDisabled);
+        }
+    }
+
+    private function applyDisabled(?bool $disabled, ?bool $clientDisabled = null): void
+    {
+        $wasEnabled = $this->enabled();
+        $this->disabled = $disabled;
+        $this->client?->setDisabled($clientDisabled ?? $this->disabledSetting());
+        if ($this->enabled() !== $wasEnabled) {
+            Features\PennantCache::flush();
+        }
+    }
+
+    protected function disabledSetting(): bool
+    {
+        return $this->disabled ?? (bool) $this->app['config']->get('posthog.sdk.disabled', false);
+    }
+
+    /** @internal Whether `posthog.enabled` is on and a project token is set, ignoring the runtime switch. */
+    public function configured(): bool
     {
         return (bool) $this->app['config']->get('posthog.enabled', true)
             && ProjectToken::fromConfig($this->app['config']->get('posthog', [])) !== null;
@@ -34,13 +94,14 @@ class PostHog
         if ($this->client !== null) {
             return $this->client;
         }
-        if (!$this->enabled()) {
+        if (!$this->configured()) {
             return $this->client = new Client(null, ['consumer' => 'noop'], loadFeatureFlags: false);
         }
         $config = $this->app['config']->get('posthog', []);
         $token = ProjectToken::fromConfig($config);
         $options = $config['sdk'] ?? [];
         $options += ['disableGeoip' => true];
+        $options['disabled'] = $this->disabledSetting();
         $options['host'] = $config['host'] ?? 'https://us.i.posthog.com';
         // Laravel owns reporting and process-wide PHP handlers.
         $options['error_tracking'] = array_replace($options['error_tracking'] ?? [], [
@@ -149,7 +210,11 @@ class PostHog
         bool $onlyEvaluateLocally = false,
         ?bool $disableGeoip = null,
         ?array $flagKeys = null,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): FeatureFlagEvaluations {
+        KnownAbsentKeys::assertValid($personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent);
         $context = $this->app->make(Context::class);
         $data = $context->data();
         $distinctId ??= $data['distinctId'] ?? null;
@@ -157,10 +222,12 @@ class PostHog
         $disableGeoip ??= $this->app['config']->get('posthog.sdk.disableGeoip', true);
         $inputs = [
             $distinctId, $groups, $personProperties, $groupProperties, $onlyEvaluateLocally, $disableGeoip, $flagKeys,
+            $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent, $deviceId,
         ];
         if (!$this->enabled() || $distinctId === null || $distinctId === '') {
+            // A disabled snapshot is bound to '' so its reads never report, even after re-enabling.
             return new FeatureFlagEvaluations(
-                $distinctId ?? '',
+                $this->enabled() ? $distinctId ?? '' : '',
                 [],
                 $groups,
                 $this->client(),
@@ -262,10 +329,14 @@ class PostHog
         array $groupProperties = [],
         bool $onlyEvaluateLocally = false,
         bool $sendFeatureFlagEvents = true,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): ?bool {
         return $this->callFlagMethod(__FUNCTION__, [
             $key, $distinctId, $groups, $personProperties, $groupProperties,
-            $onlyEvaluateLocally, $sendFeatureFlagEvents,
+            $onlyEvaluateLocally, $sendFeatureFlagEvents, $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent,
+            $deviceId,
         ], $distinctId);
     }
 
@@ -278,10 +349,14 @@ class PostHog
         array $groupProperties = [],
         bool $onlyEvaluateLocally = false,
         bool $sendFeatureFlagEvents = true,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): bool|string|null {
         return $this->callFlagMethod(__FUNCTION__, [
             $key, $distinctId, $groups, $personProperties, $groupProperties,
-            $onlyEvaluateLocally, $sendFeatureFlagEvents,
+            $onlyEvaluateLocally, $sendFeatureFlagEvents, $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent,
+            $deviceId,
         ], $distinctId);
     }
 
@@ -294,10 +369,14 @@ class PostHog
         array $groupProperties = [],
         bool $onlyEvaluateLocally = false,
         bool $sendFeatureFlagEvents = true,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): ?FeatureFlagResult {
         return $this->callFlagMethod(__FUNCTION__, [
             $key, $distinctId, $groups, $personProperties, $groupProperties,
-            $onlyEvaluateLocally, $sendFeatureFlagEvents,
+            $onlyEvaluateLocally, $sendFeatureFlagEvents, $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent,
+            $deviceId,
         ], $distinctId);
     }
 
@@ -313,9 +392,13 @@ class PostHog
         array $groups = [],
         array $personProperties = [],
         array $groupProperties = [],
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): mixed {
         return $this->callFlagMethod(__FUNCTION__, [
             $key, $distinctId, $groups, $personProperties, $groupProperties,
+            $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent, $deviceId,
         ], $distinctId);
     }
 
@@ -339,9 +422,13 @@ class PostHog
         array $personProperties = [],
         array $groupProperties = [],
         bool $onlyEvaluateLocally = false,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): array {
         return $this->callFlagMethod(__FUNCTION__, [
             $distinctId, $groups, $personProperties, $groupProperties, $onlyEvaluateLocally,
+            $personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent, $deviceId,
         ], $distinctId);
     }
 
@@ -357,6 +444,8 @@ class PostHog
 
     private function callFlagMethod(string $method, array $arguments, ?string $distinctId): mixed
     {
+        // Every flag method takes the known-absent lists, then the device id, as its last arguments.
+        KnownAbsentKeys::assertValid(...array_slice($arguments, -3, 2));
         $data = $this->app->make(Context::class)->data();
         $groupsIndex = $method === 'getAllFlags' ? 1 : 2;
         $arguments[$groupsIndex] = $arguments[$groupsIndex] ?: ($data['groups'] ?? []);

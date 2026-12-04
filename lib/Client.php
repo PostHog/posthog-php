@@ -9,6 +9,7 @@ use PostHog\Consumer\ForkCurl;
 use PostHog\Consumer\LibCurl;
 use PostHog\Consumer\NoOp;
 use PostHog\Consumer\Socket;
+use PostHog\Internal\KnownAbsentKeys;
 use Symfony\Component\Clock\Clock;
 use Throwable;
 
@@ -238,6 +239,10 @@ class Client implements FeatureFlagEvaluationsHost
      */
     private $enabled;
 
+    private bool $disabled;
+
+    private bool $initialFlagLoadPending = false;
+
     /**
      * @var array<string, bool>
      */
@@ -255,6 +260,8 @@ class Client implements FeatureFlagEvaluationsHost
      *
      * @param string|null $apiKey Your project token. When omitted or empty, the client is disabled
      *     and uses the noop consumer.
+     * Set `disabled` to true to build a client that sends nothing, for example in tests. See
+     * setDisabled() to change this while the process runs.
      * When POSTHOG_RELEASE_ID is set at construction, its value is sent as $release_id on every
      * event unless the event already carries one.
      * Time-based options use milliseconds unless the option name says otherwise:
@@ -292,6 +299,7 @@ class Client implements FeatureFlagEvaluationsHost
      *     maximum_backoff_duration?: int,
      *     consumer?: 'socket'|'file'|'fork_curl'|'lib_curl'|'noop',
      *     debug?: bool,
+     *     disabled?: bool,
      *     disableGeoip?: bool,
      *     max_queue_size?: int,
      *     batch_size?: int,
@@ -330,6 +338,7 @@ class Client implements FeatureFlagEvaluationsHost
     ) {
         $this->apiKey = StringNormalizer::normalizeOptional($apiKey) ?? '';
         $this->enabled = $this->apiKey !== '';
+        $this->disabled = (bool) ($options['disabled'] ?? false);
         $this->secretKey = StringNormalizer::normalizeOptional($secretKey ?? $personalAPIKey);
         $this->personalAPIKey = $this->secretKey;
         $this->options = $options;
@@ -389,7 +398,11 @@ class Client implements FeatureFlagEvaluationsHost
             && ($this->secretKey !== null || $this->flagDefinitionCacheProvider !== null)
             && $loadFeatureFlags
         ) {
-            $this->loadFlags();
+            if ($this->disabled) {
+                $this->initialFlagLoadPending = true;
+            } else {
+                $this->loadFlags();
+            }
         }
     }
 
@@ -495,8 +508,9 @@ class Client implements FeatureFlagEvaluationsHost
      * Transactional email: send one email from a template made in PostHog or from content your code
      * rendered, and read the status of an email it sent. Needs a Project Secret API Key (`phs_...`) as
      * $secretKey. A client on PostHog Cloud sends to its region's app host. For any other host, such as a
-     * reverse proxy, set the `app_host` option. A client without a project API key sends no email and
-     * throws EmailError with the code `client_disabled`.
+     * reverse proxy, set the `app_host` option. A disabled client (built with the `disabled` option,
+     * turned off with setDisabled(true), or without a project API key) sends no email and throws
+     * EmailError with the code `client_disabled`.
      *
      * The client captures no event for a send. The send and its engagement events come from PostHog.
      */
@@ -510,7 +524,7 @@ class Client implements FeatureFlagEvaluationsHost
             maxRetries: $this->integerOption('email_request_max_retries', Emails::DEFAULT_MAX_RETRIES),
             migratedFrom: $this->options['migrated_from'] ?? null,
             userAgent: $this->options['library_name'] . '/' . $this->options['library_version'],
-            isDisabled: fn(): bool => !$this->enabled,
+            isDisabled: fn(): bool => $this->isDisabled(),
             isClosed: fn(): bool => $this->shutdownComplete,
         );
     }
@@ -529,6 +543,34 @@ class Client implements FeatureFlagEvaluationsHost
         }
 
         return $integer;
+    }
+
+    /**
+     * Turn the client off or back on while the process runs.
+     *
+     * While disabled, capture(), captureException(), identify(), groupIdentify(), alias() and raw()
+     * drop the call and return false, flag evaluation returns defaults without a request, and no
+     * flag definitions, remote config or email are fetched or sent. A client built with the
+     * `disabled` option loads its flag definitions the first time it is enabled. Events accepted before
+     * disabling stay queued and are still delivered by flush() and shutdown(). A client with no
+     * project API key stays disabled whatever this is set to.
+     */
+    public function setDisabled(bool $disabled): void
+    {
+        $this->disabled = $disabled;
+        if (!$this->isDisabled() && $this->initialFlagLoadPending) {
+            $this->initialFlagLoadPending = false;
+            $this->loadFlags();
+        }
+    }
+
+    /**
+     * Whether the client is disabled, either through the `disabled` option or setDisabled(), or
+     * because it has no project API key.
+     */
+    public function isDisabled(): bool
+    {
+        return $this->disabled || !$this->enabled;
     }
 
     /**
@@ -561,6 +603,10 @@ class Client implements FeatureFlagEvaluationsHost
      */
     public function capture(array $message)
     {
+        if ($this->isDisabled()) {
+            return false;
+        }
+
         $flagsSnapshot = $message["flags"] ?? null;
         $disableGeoip = $message['disableGeoip'] ?? null;
         unset($message["flags"]);
@@ -731,6 +777,10 @@ class Client implements FeatureFlagEvaluationsHost
         array $additionalProperties = [],
         array $options = []
     ): bool {
+        if ($this->isDisabled()) {
+            return false;
+        }
+
         $errorTrackingConfig = $this->options['error_tracking'] ?? [];
         $maxFrames = max(0, (int) ($errorTrackingConfig['max_frames'] ?? 20));
 
@@ -797,6 +847,10 @@ class Client implements FeatureFlagEvaluationsHost
      */
     public function groupIdentify(array $message): bool
     {
+        if ($this->isDisabled()) {
+            return false;
+        }
+
         if (empty($message['groupType'])) {
             $this->logWarning('groupIdentify() expects a groupType');
             return false;
@@ -842,6 +896,10 @@ class Client implements FeatureFlagEvaluationsHost
      */
     public function identify(array $message)
     {
+        if ($this->isDisabled()) {
+            return false;
+        }
+
         if (isset($message['properties'])) {
             $message['$set'] = $message['properties'];
         }
@@ -870,6 +928,11 @@ class Client implements FeatureFlagEvaluationsHost
      * @param array<string, array<string, mixed>> $groupProperties Group properties to use for flag evaluation.
      * @param bool $onlyEvaluateLocally Whether to avoid a remote /flags fallback.
      * @param bool $sendFeatureFlagEvents Whether to send $feature_flag_called events.
+     * @param list<string>|null $personPropertyKeysKnownAbsent Person property keys known to be absent for
+     *     this evaluation. See evaluateFlags().
+     * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent Group property keys known to be
+     *     absent, by group type name. See evaluateFlags().
+     * @param string|null $deviceId Device ID for flags bucketed by device. See evaluateFlags().
      * @return bool|null
      * @throws Exception
      */
@@ -880,7 +943,10 @@ class Client implements FeatureFlagEvaluationsHost
         array $personProperties = array(),
         array $groupProperties = array(),
         bool $onlyEvaluateLocally = false,
-        bool $sendFeatureFlagEvents = true
+        bool $sendFeatureFlagEvents = true,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null
     ): null | bool {
         trigger_error(
             'Client::isFeatureEnabled() is deprecated and will be removed in a future major '
@@ -899,7 +965,10 @@ class Client implements FeatureFlagEvaluationsHost
             $personProperties,
             $groupProperties,
             $onlyEvaluateLocally,
-            $sendFeatureFlagEvents
+            $sendFeatureFlagEvents,
+            $personPropertyKeysKnownAbsent,
+            $groupPropertyKeysKnownAbsent,
+            $deviceId
         );
 
         if ($result === null) {
@@ -921,6 +990,11 @@ class Client implements FeatureFlagEvaluationsHost
      * @param array<string, array<string, mixed>> $groupProperties Group properties to use for flag evaluation.
      * @param bool $onlyEvaluateLocally Whether to avoid a remote /flags fallback.
      * @param bool $sendFeatureFlagEvents Whether to send $feature_flag_called events.
+     * @param list<string>|null $personPropertyKeysKnownAbsent Person property keys known to be absent for
+     *     this evaluation. See evaluateFlags().
+     * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent Group property keys known to be
+     *     absent, by group type name. See evaluateFlags().
+     * @param string|null $deviceId Device ID for flags bucketed by device. See evaluateFlags().
      * @return bool|string|null
      * @throws Exception
      */
@@ -931,7 +1005,10 @@ class Client implements FeatureFlagEvaluationsHost
         array $personProperties = array(),
         array $groupProperties = array(),
         bool $onlyEvaluateLocally = false,
-        bool $sendFeatureFlagEvents = true
+        bool $sendFeatureFlagEvents = true,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null
     ): null | bool | string {
         trigger_error(
             'Client::getFeatureFlag() is deprecated and will be removed in a future major '
@@ -949,7 +1026,10 @@ class Client implements FeatureFlagEvaluationsHost
             $personProperties,
             $groupProperties,
             $onlyEvaluateLocally,
-            $sendFeatureFlagEvents
+            $sendFeatureFlagEvents,
+            $personPropertyKeysKnownAbsent,
+            $groupPropertyKeysKnownAbsent,
+            $deviceId
         );
 
         return $result?->getValue();
@@ -967,6 +1047,11 @@ class Client implements FeatureFlagEvaluationsHost
      * @param array<string, array<string, mixed>> $groupProperties Group properties to use for flag evaluation.
      * @param bool $onlyEvaluateLocally Whether to avoid a remote /flags fallback.
      * @param bool $sendFeatureFlagEvents Whether to send $feature_flag_called events.
+     * @param list<string>|null $personPropertyKeysKnownAbsent Person property keys known to be absent for
+     *     this evaluation. See evaluateFlags().
+     * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent Group property keys known to be
+     *     absent, by group type name. See evaluateFlags().
+     * @param string|null $deviceId Device ID for flags bucketed by device. See evaluateFlags().
      * @return FeatureFlagResult|null
      * @throws Exception
      */
@@ -977,7 +1062,10 @@ class Client implements FeatureFlagEvaluationsHost
         array $personProperties = array(),
         array $groupProperties = array(),
         bool $onlyEvaluateLocally = false,
-        bool $sendFeatureFlagEvents = true
+        bool $sendFeatureFlagEvents = true,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null
     ): ?FeatureFlagResult {
         trigger_error(
             'Client::getFeatureFlagResult() is deprecated and will be removed in a future major '
@@ -994,7 +1082,10 @@ class Client implements FeatureFlagEvaluationsHost
             $personProperties,
             $groupProperties,
             $onlyEvaluateLocally,
-            $sendFeatureFlagEvents
+            $sendFeatureFlagEvents,
+            $personPropertyKeysKnownAbsent,
+            $groupPropertyKeysKnownAbsent,
+            $deviceId
         );
     }
 
@@ -1007,6 +1098,8 @@ class Client implements FeatureFlagEvaluationsHost
      * @param array<string, mixed> $groups
      * @param array<string, mixed> $personProperties
      * @param array<string, array<string, mixed>> $groupProperties
+     * @param list<string>|null $personPropertyKeysKnownAbsent
+     * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent
      * @throws Exception
      */
     private function doGetFeatureFlagResult(
@@ -1016,8 +1109,15 @@ class Client implements FeatureFlagEvaluationsHost
         array $personProperties = [],
         array $groupProperties = [],
         bool $onlyEvaluateLocally = false,
-        bool $sendFeatureFlagEvents = true
+        bool $sendFeatureFlagEvents = true,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null
     ): ?FeatureFlagResult {
+        KnownAbsentKeys::assertValid($personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent);
+        if ($this->isDisabled()) {
+            return null;
+        }
         $distinctId = $this->resolveDistinctId($distinctId);
         if ($distinctId === '') {
             $this->warnMissingDistinctId('Feature flag evaluation');
@@ -1035,6 +1135,10 @@ class Client implements FeatureFlagEvaluationsHost
         $localFlagDefinition = null;
 
         $definitionSnapshot = $this->flagDefinitionSnapshot();
+        [$personKnownAbsentKeys, $groupKnownAbsentKeys] = self::knownAbsentKeyLookups(
+            $personPropertyKeysKnownAbsent,
+            $groupPropertyKeysKnownAbsent
+        );
         foreach ($definitionSnapshot['flags'] as $flag) {
             if ($flag["key"] == $key) {
                 $localFlagDefinition = $flag;
@@ -1045,7 +1149,10 @@ class Client implements FeatureFlagEvaluationsHost
                         $distinctId,
                         $groups,
                         $personProperties,
-                        $groupProperties
+                        $groupProperties,
+                        $personKnownAbsentKeys,
+                        $groupKnownAbsentKeys,
+                        $deviceId
                     );
                 } catch (RequiresServerEvaluationException $e) {
                     $result = null;
@@ -1074,7 +1181,10 @@ class Client implements FeatureFlagEvaluationsHost
                     $personProperties,
                     $groupProperties,
                     null,
-                    [$key]
+                    [$key],
+                    $personPropertyKeysKnownAbsent,
+                    $groupPropertyKeysKnownAbsent,
+                    $deviceId
                 );
                 $errors = [];
 
@@ -1199,6 +1309,11 @@ class Client implements FeatureFlagEvaluationsHost
      * @param array<string, mixed> $groups Group identifiers for group-based flags.
      * @param array<string, mixed> $personProperties Person properties to use for flag evaluation.
      * @param array<string, array<string, mixed>> $groupProperties Group properties to use for flag evaluation.
+     * @param list<string>|null $personPropertyKeysKnownAbsent Person property keys known to be absent for
+     *     this evaluation. See evaluateFlags().
+     * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent Group property keys known to be
+     *     absent, by group type name. See evaluateFlags().
+     * @param string|null $deviceId Device ID for flags bucketed by device. See evaluateFlags().
      * @return mixed
      */
     public function getFeatureFlagPayload(
@@ -1207,6 +1322,9 @@ class Client implements FeatureFlagEvaluationsHost
         array $groups = array(),
         array $personProperties = array(),
         array $groupProperties = array(),
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): mixed {
         trigger_error(
             'Client::getFeatureFlagPayload() is deprecated and will be removed in a future major '
@@ -1224,7 +1342,10 @@ class Client implements FeatureFlagEvaluationsHost
             $personProperties,
             $groupProperties,
             false,
-            false
+            false,
+            $personPropertyKeysKnownAbsent,
+            $groupPropertyKeysKnownAbsent,
+            $deviceId
         );
 
         return $result?->getPayload();
@@ -1249,7 +1370,7 @@ class Client implements FeatureFlagEvaluationsHost
      */
     public function getRemoteConfigPayload(string $key): mixed
     {
-        if (!$this->enabled) {
+        if ($this->isDisabled()) {
             $this->logWarning('The client is disabled');
             return null;
         }
@@ -1323,6 +1444,11 @@ class Client implements FeatureFlagEvaluationsHost
      * @param array<string, mixed> $personProperties Person properties to use for flag evaluation.
      * @param array<string, array<string, mixed>> $groupProperties Group properties to use for flag evaluation.
      * @param bool $onlyEvaluateLocally Whether to avoid a remote /flags fallback.
+     * @param list<string>|null $personPropertyKeysKnownAbsent Person property keys known to be absent for
+     *     this evaluation. See evaluateFlags().
+     * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent Group property keys known to be
+     *     absent, by group type name. See evaluateFlags().
+     * @param string|null $deviceId Device ID for flags bucketed by device. See evaluateFlags().
      * @return array<string, bool|string>
      * @throws Exception
      */
@@ -1331,8 +1457,15 @@ class Client implements FeatureFlagEvaluationsHost
         array $groups = array(),
         array $personProperties = array(),
         array $groupProperties = array(),
-        bool $onlyEvaluateLocally = false
+        bool $onlyEvaluateLocally = false,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null
     ): array {
+        KnownAbsentKeys::assertValid($personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent);
+        if ($this->isDisabled()) {
+            return [];
+        }
         $distinctId = $this->resolveDistinctId($distinctId);
         if ($distinctId === '') {
             $this->warnMissingDistinctId('getAllFlags()');
@@ -1348,6 +1481,10 @@ class Client implements FeatureFlagEvaluationsHost
         $fallbackToFlags = false;
 
         $definitionSnapshot = $this->flagDefinitionSnapshot();
+        [$personKnownAbsentKeys, $groupKnownAbsentKeys] = self::knownAbsentKeyLookups(
+            $personPropertyKeysKnownAbsent,
+            $groupPropertyKeysKnownAbsent
+        );
         if (count($definitionSnapshot['flags']) > 0) {
             foreach ($definitionSnapshot['flags'] as $flag) {
                 try {
@@ -1357,7 +1494,10 @@ class Client implements FeatureFlagEvaluationsHost
                         $distinctId,
                         $groups,
                         $personProperties,
-                        $groupProperties
+                        $groupProperties,
+                        $personKnownAbsentKeys,
+                        $groupKnownAbsentKeys,
+                        $deviceId
                     );
                 } catch (RequiresServerEvaluationException $e) {
                     $fallbackToFlags = true;
@@ -1374,7 +1514,15 @@ class Client implements FeatureFlagEvaluationsHost
 
         if ($fallbackToFlags && !$onlyEvaluateLocally) {
             try {
-                $featureFlags = $this->fetchFeatureVariants($distinctId, $groups, $personProperties, $groupProperties);
+                $featureFlags = $this->fetchFlagsResponse(
+                    $distinctId,
+                    $groups,
+                    $personProperties,
+                    $groupProperties,
+                    $personPropertyKeysKnownAbsent,
+                    $groupPropertyKeysKnownAbsent,
+                    $deviceId
+                )['featureFlags'] ?? [];
                 $response = array_merge($response, $featureFlags);
             } catch (Exception $e) {
                 error_log("[PostHog][Client] Unable to get feature variants:" . $e->getMessage());
@@ -1405,7 +1553,25 @@ class Client implements FeatureFlagEvaluationsHost
      *     an empty snapshot without local or remote evaluation. Use this when you only need a
      *     handful of flags out of many. Distinct from FeatureFlagEvaluations::only(), which scopes
      *     which already-evaluated flags get attached to a captured event.
+     * @param list<string>|null $personPropertyKeysKnownAbsent Person property keys the caller knows the
+     *     person doesn't have. A listed key is absent even when $personProperties holds a value for it,
+     *     so local evaluation resolves it instead of falling back to /flags: `is_not_set`, `is_not` and
+     *     the `not_*` string operators match, and every other operator doesn't. An operator the SDK
+     *     can't evaluate locally still falls back. Keys apply only to `person` filters, never to
+     *     `person_metadata` or group filters, and keys starting with `__posthog_person_metadata__` are
+     *     ignored. The keys are also sent with any /flags request. At most 1000 keys.
+     * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent Group property keys known to
+     *     be absent, by group type name. Keys apply only to `group` filters on their own group type. At
+     *     most 1000 keys per group type.
+     * @param string|null $deviceId Device ID for flags that bucket by device (`bucketing_identifier`
+     *     "device_id"). Their person conditions hash it instead of the distinct id for rollout and variant,
+     *     and so does the holdout of a person-level flag. When null or empty, the `$device_id` person
+     *     property is used if it is a non-empty string. Without either, a device-bucketed person condition
+     *     whose filters match can't be evaluated locally (reason `missing_context`), whatever its rollout or
+     *     variants, and neither can a person-level holdout above 0%. A non-empty value is also sent with any
+     *     /flags request.
      * @return FeatureFlagEvaluations
+     * @throws InvalidArgumentException When a known-absent list holds more than 1000 keys or a non-string key.
      */
     public function evaluateFlags(
         ?string $distinctId = null,
@@ -1414,8 +1580,12 @@ class Client implements FeatureFlagEvaluationsHost
         array $groupProperties = [],
         bool $onlyEvaluateLocally = false,
         ?bool $disableGeoip = null,
-        ?array $flagKeys = null
+        ?array $flagKeys = null,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null
     ): FeatureFlagEvaluations {
+        KnownAbsentKeys::assertValid($personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent);
         $distinctId = $this->resolveDistinctId($distinctId);
         $host = new Internal\ContextualFeatureFlagEvaluationsHost(
             $this,
@@ -1431,6 +1601,11 @@ class Client implements FeatureFlagEvaluationsHost
                 $host,
                 disableGeoip: $disableGeoip,
             );
+        }
+
+        if ($this->isDisabled()) {
+            // Bound to '' so reads never report $feature_flag_called, even after re-enabling.
+            return new FeatureFlagEvaluations('', [], $groups, $host, disableGeoip: $disableGeoip);
         }
 
         if ($flagKeys === []) {
@@ -1461,6 +1636,10 @@ class Client implements FeatureFlagEvaluationsHost
         // any flag was inconclusive (which forces a remote round trip) so we can skip /flags
         // entirely when local evaluation covered everything we know about.
         $definitionSnapshot = $this->flagDefinitionSnapshot();
+        [$personKnownAbsentKeys, $groupKnownAbsentKeys] = self::knownAbsentKeyLookups(
+            $personPropertyKeysKnownAbsent,
+            $groupPropertyKeysKnownAbsent
+        );
         $hasLocalDefinitions = count($definitionSnapshot['flags']) > 0;
         if ($hasLocalDefinitions) {
             $localKeys = [];
@@ -1482,7 +1661,10 @@ class Client implements FeatureFlagEvaluationsHost
                         $distinctId,
                         $groups,
                         $personProperties,
-                        $groupProperties
+                        $groupProperties,
+                        $personKnownAbsentKeys,
+                        $groupKnownAbsentKeys,
+                        $deviceId
                     );
                 } catch (RequiresServerEvaluationException | InconclusiveMatchException $e) {
                     $fallbackToRemote = true;
@@ -1538,7 +1720,10 @@ class Client implements FeatureFlagEvaluationsHost
                     $personProperties,
                     $groupProperties,
                     $disableGeoip,
-                    $flagKeys
+                    $flagKeys,
+                    $personPropertyKeysKnownAbsent,
+                    $groupPropertyKeysKnownAbsent,
+                    $deviceId
                 );
 
                 $requestId = $response['requestId'] ?? null;
@@ -1638,6 +1823,11 @@ class Client implements FeatureFlagEvaluationsHost
         array $groups = [],
         ?bool $disableGeoip = null
     ): void {
+        // Leave the dedupe entry unwritten so the first read after re-enabling still reports.
+        if ($this->isDisabled()) {
+            return;
+        }
+
         $dedupElement = $distinctId . self::featureFlagResponseCacheKey($response) . self::canonicalGroupsRepr($groups);
         if ($this->distinctIdsFeatureFlagsReported->contains($key, $dedupElement)) {
             return;
@@ -1731,77 +1921,55 @@ class Client implements FeatureFlagEvaluationsHost
         ];
     }
 
+    /**
+     * Build the known-absent lookup maps once per evaluation call, not once per flag.
+     *
+     * @param list<string>|null $personPropertyKeysKnownAbsent
+     * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent
+     * @return array{0: array<string, true>, 1: array<string, array<string, true>>} Person keys, then group keys
+     *     by group type name, as array keys.
+     */
+    private static function knownAbsentKeyLookups(
+        ?array $personPropertyKeysKnownAbsent,
+        ?array $groupPropertyKeysKnownAbsent
+    ): array {
+        $personKnownAbsentKeys = array_fill_keys($personPropertyKeysKnownAbsent ?? [], true);
+        $groupKnownAbsentKeys = [];
+        foreach ($groupPropertyKeysKnownAbsent ?? [] as $groupType => $absentKeys) {
+            $groupKnownAbsentKeys[$groupType] = array_fill_keys($absentKeys, true);
+        }
+        return [$personKnownAbsentKeys, $groupKnownAbsentKeys];
+    }
+
+    /**
+     * @param array<string, true> $personKnownAbsentKeys From knownAbsentKeyLookups().
+     * @param array<string, array<string, true>> $groupKnownAbsentKeys From knownAbsentKeyLookups().
+     */
     private function computeFlagLocally(
         array $featureFlag,
         array $definitionSnapshot,
         string $distinctId,
         array $groups = array(),
         array $personProperties = array(),
-        array $groupProperties = array()
+        array $groupProperties = array(),
+        array $personKnownAbsentKeys = array(),
+        array $groupKnownAbsentKeys = array(),
+        ?string $deviceId = null
     ): bool | string {
-        // Create evaluation cache for flag dependencies
-        $evaluationCache = [];
-
-        if (!$featureFlag["active"]) {
-            return false;
-        }
-
-        if ($featureFlag["ensure_experience_continuity"] ?? false) {
-            throw new InconclusiveMatchException(
-                "Flag has experience continuity enabled",
-                reason: UnresolvedFlagReason::EXPERIENCE_CONTINUITY
-            );
-        }
-
-        $flagFilters = $featureFlag["filters"] ?? [];
-        $aggregationGroupTypeIndex = $flagFilters["aggregation_group_type_index"] ?? null;
-
-        if (!is_null($aggregationGroupTypeIndex)) {
-            $groupName = $definitionSnapshot['group_type_mapping'][strval($aggregationGroupTypeIndex)] ?? null;
-
-            if (is_null($groupName)) {
-                throw new InconclusiveMatchException(
-                    "Flag has unknown group type index",
-                    reason: UnresolvedFlagReason::UNSUPPORTED_DEFINITION
-                );
-            }
-
-            if (!array_key_exists($groupName, $groups)) {
-                return false;
-            }
-
-            $focusedGroupProperties = $groupProperties[$groupName];
-            return FeatureFlag::matchFeatureFlagProperties(
-                $featureFlag,
-                $groups[$groupName],
-                $focusedGroupProperties,
-                $definitionSnapshot['cohorts'],
-                $definitionSnapshot['flags_by_key'],
-                $evaluationCache,
-                $groups,
-                $groupProperties,
-                $definitionSnapshot['group_type_mapping'],
-                $definitionSnapshot['property_matching_version']
-            );
-        } else {
-            $localPersonProperties = $personProperties;
-            if (!array_key_exists('distinct_id', $localPersonProperties)) {
-                $localPersonProperties['distinct_id'] = $distinctId;
-            }
-
-            return FeatureFlag::matchFeatureFlagProperties(
-                $featureFlag,
-                $distinctId,
-                $localPersonProperties,
-                $definitionSnapshot['cohorts'],
-                $definitionSnapshot['flags_by_key'],
-                $evaluationCache,
-                $groups,
-                $groupProperties,
-                $definitionSnapshot['group_type_mapping'],
-                $definitionSnapshot['property_matching_version']
-            );
-        }
+        return FeatureFlag::computeFlagLocally(
+            $featureFlag,
+            $distinctId,
+            $groups,
+            $personProperties,
+            $groupProperties,
+            $definitionSnapshot['cohorts'],
+            $definitionSnapshot['flags_by_key'],
+            $definitionSnapshot['group_type_mapping'],
+            $definitionSnapshot['property_matching_version'],
+            $personKnownAbsentKeys,
+            $groupKnownAbsentKeys,
+            $deviceId
+        );
     }
 
 
@@ -1812,15 +1980,28 @@ class Client implements FeatureFlagEvaluationsHost
      * @param array<string, mixed> $groups Group identifiers for group-based flags.
      * @param array<string, mixed> $personProperties Person properties to use for flag evaluation.
      * @param array<string, array<string, mixed>> $groupProperties Group properties to use for flag evaluation.
+     * @param list<string>|null $personPropertyKeysKnownAbsent Person property keys known to be absent for
+     *     this evaluation. See evaluateFlags().
+     * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent Group property keys known to be
+     *     absent, by group type name. See evaluateFlags().
      * @return array<string, bool|string> Feature flag values by key.
      */
     public function fetchFeatureVariants(
         string $distinctId,
         array $groups = [],
         array $personProperties = [],
-        array $groupProperties = []
+        array $groupProperties = [],
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null
     ): array {
-        $response = $this->fetchFlagsResponse($distinctId, $groups, $personProperties, $groupProperties);
+        $response = $this->fetchFlagsResponse(
+            $distinctId,
+            $groups,
+            $personProperties,
+            $groupProperties,
+            $personPropertyKeysKnownAbsent,
+            $groupPropertyKeysKnownAbsent
+        );
         return $response['featureFlags'] ?? [];
     }
 
@@ -1829,15 +2010,36 @@ class Client implements FeatureFlagEvaluationsHost
      * @param array<string, mixed> $groups
      * @param array<string, mixed> $personProperties
      * @param array<string, array<string, mixed>> $groupProperties
+     * @param list<string>|null $personPropertyKeysKnownAbsent
+     * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent
+     * @param string|null $deviceId Sent as the top-level device_id when non-empty.
      * @return array<string, mixed> Feature flags response.
      */
     private function fetchFlagsResponse(
         string $distinctId,
         array $groups = [],
         array $personProperties = [],
-        array $groupProperties = []
+        array $groupProperties = [],
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null
     ): array {
-        return $this->flags($distinctId, $groups, $personProperties, $groupProperties);
+        try {
+            return $this->requestFlags(
+                $distinctId,
+                $groups,
+                $personProperties,
+                $groupProperties,
+                null,
+                null,
+                $personPropertyKeysKnownAbsent,
+                $groupPropertyKeysKnownAbsent,
+                $deviceId
+            );
+        } catch (HttpException $e) {
+            error_log('[PostHog][Client] Unable to fetch feature flags: ' . $e->getMessage());
+            return $this->emptyFlagsResponse();
+        }
     }
 
     /**
@@ -1850,7 +2052,7 @@ class Client implements FeatureFlagEvaluationsHost
      */
     public function loadFlags()
     {
-        if (!$this->enabled) {
+        if ($this->isDisabled()) {
             return;
         }
 
@@ -2049,10 +2251,10 @@ class Client implements FeatureFlagEvaluationsHost
         if (count($unsupportedDefinitionFlags) > 0) {
             $this->logWarning(sprintf(
                 'You are using local evaluation but %d flag(s) use something local evaluation does not support, '
-                . 'such as a static cohort, an unknown operator, a malformed value, or a missing or circular flag '
-                . 'dependency (reason: %s): %s. Evaluating these flags falls back to a server request when '
-                . 'evaluation reaches that part. To evaluate them locally, change these flags in PostHog or '
-                . 'upgrade posthog-php.',
+                . 'such as a static cohort, an unknown operator or filter type, a malformed value, or a missing '
+                . 'or circular flag dependency (reason: %s): %s. Evaluating these flags falls back to a server '
+                . 'request when evaluation reaches that part. To evaluate them locally, change these flags in '
+                . 'PostHog or upgrade posthog-php.',
                 count($unsupportedDefinitionFlags),
                 UnresolvedFlagReason::UNSUPPORTED_DEFINITION,
                 implode(', ', $unsupportedDefinitionFlags)
@@ -2244,7 +2446,7 @@ class Client implements FeatureFlagEvaluationsHost
      */
     public function localFlags(): HttpResponse
     {
-        if (!$this->enabled) {
+        if ($this->isDisabled()) {
             return new HttpResponse(
                 json_encode([
                     'flags' => [],
@@ -2359,6 +2561,10 @@ class Client implements FeatureFlagEvaluationsHost
      * @param array<string, array<string, mixed>> $groupProperties Group properties for flag evaluation.
      * @param bool|null $disableGeoip Override GeoIP enrichment; null inherits the client setting.
      * @param list<string>|null $flagKeys Optional list of flag keys to evaluate.
+     * @param list<string>|null $personPropertyKeysKnownAbsent Person property keys known to be absent for
+     *     this evaluation. See evaluateFlags().
+     * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent Group property keys known to be
+     *     absent, by group type name. See evaluateFlags().
      * @return array<string, mixed> The normalized feature flags response.
      */
     public function flags(
@@ -2367,7 +2573,9 @@ class Client implements FeatureFlagEvaluationsHost
         array $personProperties = [],
         array $groupProperties = [],
         ?bool $disableGeoip = null,
-        ?array $flagKeys = null
+        ?array $flagKeys = null,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null
     ): array {
         try {
             return $this->requestFlags(
@@ -2376,7 +2584,9 @@ class Client implements FeatureFlagEvaluationsHost
                 $personProperties,
                 $groupProperties,
                 $disableGeoip,
-                $flagKeys
+                $flagKeys,
+                $personPropertyKeysKnownAbsent,
+                $groupPropertyKeysKnownAbsent
             );
         } catch (HttpException $e) {
             error_log('[PostHog][Client] Unable to fetch feature flags: ' . $e->getMessage());
@@ -2385,8 +2595,11 @@ class Client implements FeatureFlagEvaluationsHost
     }
 
     /**
+     * @param list<string>|null $personPropertyKeysKnownAbsent
+     * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent
      * @return array<string, mixed>
      * @throws HttpException On network errors, API errors, or quota limits.
+     * @throws InvalidArgumentException When a known-absent list is invalid.
      */
     private function requestFlags(
         string $distinctId,
@@ -2394,9 +2607,13 @@ class Client implements FeatureFlagEvaluationsHost
         array $personProperties = [],
         array $groupProperties = [],
         ?bool $disableGeoip = null,
-        ?array $flagKeys = null
+        ?array $flagKeys = null,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null
     ): array {
-        if (!$this->enabled) {
+        KnownAbsentKeys::assertValid($personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent);
+        if ($this->isDisabled()) {
             return $this->emptyFlagsResponse();
         }
 
@@ -2411,6 +2628,19 @@ class Client implements FeatureFlagEvaluationsHost
 
         if ($flagKeys !== null) {
             $payload["flag_keys_to_evaluate"] = array_values($flagKeys);
+        }
+
+        if ($deviceId !== null && $deviceId !== '') {
+            $payload["device_id"] = $deviceId;
+        }
+
+        if (!empty($personPropertyKeysKnownAbsent)) {
+            $payload["person_property_keys_known_absent"] = array_values($personPropertyKeysKnownAbsent);
+        }
+
+        $groupKeysKnownAbsent = array_map('array_values', array_filter($groupPropertyKeysKnownAbsent ?? []));
+        if (!empty($groupKeysKnownAbsent)) {
+            $payload["group_property_keys_known_absent"] = (object) $groupKeysKnownAbsent;
         }
 
         $httpResponse = $this->sendFeatureFlagsRequest($payload);
@@ -2541,6 +2771,10 @@ class Client implements FeatureFlagEvaluationsHost
      */
     public function alias(array $message)
     {
+        if ($this->isDisabled()) {
+            return false;
+        }
+
         $message = $this->message($message);
         $message["event"] = '$create_alias';
         unset($message["send_feature_flags"]);
@@ -2568,6 +2802,10 @@ class Client implements FeatureFlagEvaluationsHost
      */
     public function raw(array $message)
     {
+        if ($this->isDisabled()) {
+            return false;
+        }
+
         return $this->consumer->enqueue($this->normalizeMessageUuid($message));
     }
 

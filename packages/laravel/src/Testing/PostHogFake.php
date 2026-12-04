@@ -5,6 +5,7 @@ namespace PostHog\Laravel\Testing;
 use PHPUnit\Framework\Assert;
 use PostHog\Client;
 use PostHog\FeatureFlagEvaluations;
+use PostHog\Internal\KnownAbsentKeys;
 use PostHog\Laravel\Context;
 use PostHog\Laravel\PostHog;
 use Throwable;
@@ -17,7 +18,7 @@ class PostHogFake extends PostHog
 
     public function enabled(): bool
     {
-        return true;
+        return !$this->disabledSetting();
     }
 
     public function client(): Client
@@ -27,6 +28,9 @@ class PostHogFake extends PostHog
 
     protected function message(string $method, array $message): bool
     {
+        if (!$this->enabled()) {
+            return false;
+        }
         $data = in_array($method, ['capture', 'captureException'], true)
             ? $this->app->make(Context::class)->data() : [];
         $message['distinctId'] ??= $data['distinctId'] ?? null;
@@ -60,8 +64,15 @@ class PostHogFake extends PostHog
         bool $onlyEvaluateLocally = false,
         ?bool $disableGeoip = null,
         ?array $flagKeys = null,
+        ?array $personPropertyKeysKnownAbsent = null,
+        ?array $groupPropertyKeysKnownAbsent = null,
+        ?string $deviceId = null,
     ): FeatureFlagEvaluations {
-        return $this->flagSnapshot ?? new FeatureFlagEvaluations($distinctId ?? '', [], $groups, $this->client());
+        KnownAbsentKeys::assertValid($personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent);
+        if ($this->flagSnapshot !== null && $this->enabled()) {
+            return $this->flagSnapshot;
+        }
+        return new FeatureFlagEvaluations($distinctId ?? '', [], $groups, $this->client());
     }
 
     public function flags(FeatureFlagEvaluations $snapshot): static

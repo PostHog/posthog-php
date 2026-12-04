@@ -34,6 +34,14 @@ A missing/blank project token or `POSTHOG_ENABLED=false` disables all SDK networ
 including flag requests and the `client()` escape hatch. Setting `sdk.consumer=noop`
 only changes event transport: a client with a valid token can still evaluate flags remotely.
 
+To turn PostHog off for part of the app, call `PostHog::setDisabled(true)` and
+`PostHog::setDisabled(false)` to turn it back on. This lasts for the current request, job or
+command, and the next one starts from configuration again. While disabled, nothing is captured,
+autocapture and context collection stop, and flag evaluation returns defaults. Events already
+queued are still delivered. `PostHog::isDisabled()` reports the current state. Set
+`sdk.disabled=true` to start each request disabled. `setDisabled(false)` can't turn on a client
+that `POSTHOG_ENABLED=false` or a missing project token turned off.
+
 ## Capture and identity
 
 ```php
@@ -256,7 +264,11 @@ are silent. An explicit
 empty `flagKeys: []` returns an empty snapshot without evaluation.
 
 The full core signature is supported: `distinctId`, `groups`, `personProperties`,
-`groupProperties`, `onlyEvaluateLocally`, `disableGeoip`, and `flagKeys`.
+`groupProperties`, `onlyEvaluateLocally`, `disableGeoip`, `flagKeys`,
+`personPropertyKeysKnownAbsent`, `groupPropertyKeysKnownAbsent`, and `deviceId`.
+The two known-absent lists and the device id are part of the snapshot inputs, so
+different values don't reuse each other's snapshot. A list over 1000 keys throws `InvalidArgumentException`
+before any evaluation or request.
 The manager also supports the core-compatible `getAllFlags()`, `getFeatureFlag()`,
 `getFeatureFlagResult()`, `getFeatureFlagPayload()`, and `isFeatureEnabled()` methods
 with current context, plus `loadFlags()` and `contextFromHeaders()`. These methods
@@ -509,6 +521,10 @@ Also available: `assertNothingCaptured()`, `assertIdentified()`, `assertAliased(
 assertions accept an optional predicate. `flags($coreSnapshot)` configures fake flag
 results; the default is an empty snapshot. The fake's raw client is always disabled,
 so escape-hatch calls cannot send traffic (they are not recorded).
+
+The fake follows `PostHog::setDisabled()` and `posthog.sdk.disabled`. While disabled it records
+nothing, so `assertNotCaptured()` and `assertNothingCaptured()` pass without checking anything.
+`POSTHOG_ENABLED=false` does not affect the fake.
 
 The production manifest deliberately has no development repository overrides. For
 local development before the required PHP SDK release is published, use the root

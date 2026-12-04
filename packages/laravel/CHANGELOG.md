@@ -1,5 +1,80 @@
 # posthog-laravel
 
+## 0.8.1
+
+### Patch Changes
+
+- Updated dependencies:
+  - posthog-php@4.32.1
+
+## 0.8.0
+
+### Minor Changes
+
+- Add `PostHog::setDisabled()` and `PostHog::isDisabled()` to turn PostHog off and back on for the current request, job or command, and the `sdk.disabled` option to start disabled. While disabled, nothing is captured, autocapture and context collection stop, and flag evaluation returns defaults. `PostHog::fake()` records nothing while disabled.
+
+### Patch Changes
+
+- Updated dependencies:
+  - posthog-php@4.32.0
+
+## 0.7.3
+
+### Patch Changes
+
+- Updated dependencies:
+  - posthog-php@4.31.0
+
+## 0.7.2
+
+### Patch Changes
+
+- Updated dependencies:
+  - posthog-php@4.30.1
+
+## 0.7.1
+
+### Patch Changes
+
+- Updated dependencies:
+  - posthog-php@4.30.0
+
+## 0.7.0
+
+### Minor Changes
+
+- Flag evaluation methods take an optional `deviceId` argument. Local evaluation buckets the person conditions of a flag with `bucketing_identifier: "device_id"` by the device id instead of the distinct id, for rollout and variant, and so does the holdout of a person-level flag, like the flags service. Without a `deviceId`, a non-empty string `$device_id` person property is used. Group conditions keep bucketing by their group key. Without a device id, a device-bucketed person condition whose filters match is inconclusive with reason `missing_context` whatever its rollout or variants, and so is a person-level holdout above 0%, including 100%. The flag then falls back to `/flags` unless only local evaluation is allowed. A non-empty `deviceId` is sent to `/flags` as the top-level `device_id`.
+
+### Patch Changes
+
+- Updated dependencies:
+  - posthog-php@4.29.0
+
+## 0.6.0
+
+### Minor Changes
+
+- Flag evaluation methods take optional `personPropertyKeysKnownAbsent` and `groupPropertyKeysKnownAbsent` arguments listing property keys known to be absent. Local evaluation resolves a listed key without falling back to `/flags`: `is_not_set`, `is_not` and the `not_*` string operators match, and every other operator doesn't. An operator the SDK doesn't implement locally, such as `icontains_multi` or `between`, and an omitted or null condition value still fall back to `/flags`. A remote request carries the keys. A list over 1000 keys throws `InvalidArgumentException`. Remote `/flags` evaluation honors the keys on PostHog Cloud and on self-hosted PostHog from 2026-11-18 or later; older self-hosted servers ignore them, so their result can differ from local evaluation.
+
+### Patch Changes
+
+- Updated dependencies:
+  - posthog-php@4.28.0
+
+## 0.5.4
+
+### Patch Changes
+
+- Updated dependencies:
+  - posthog-php@4.27.2
+
+## 0.5.3
+
+### Patch Changes
+
+- Updated dependencies:
+  - posthog-php@4.27.1
+
 ## 0.5.2
 
 ### Patch Changes

@@ -837,7 +837,26 @@ class EmailsTest extends TestCase
         $this->assertSame([], $this->queued, 'no email was sent');
     }
 
-    public function testEmptyCopyAndAttachmentListsAreLeftOut(): void
+    public function testCodeSendPassesHeadersAndTagsAsJsonObjects(): void
+    {
+        $this->emails()->send([
+            'to' => 'user@example.com',
+            'template_key' => 'order-shipped',
+            'subject' => 'Your order shipped',
+            'text' => 'On its way',
+            'headers' => ['X-Entity-Ref-ID' => 'order-1234'],
+            'tags' => ['plan' => 'pro', 'flow' => 'order-shipped'],
+        ]);
+
+        $this->assertSame(
+            '{"template_key":"order-shipped","subject":"Your order shipped","text":"On its way",'
+                . '"headers":{"X-Entity-Ref-ID":"order-1234"},"tags":{"plan":"pro","flow":"order-shipped"},'
+                . '"to":"user@example.com"}',
+            $this->requests[0]['body']
+        );
+    }
+
+    public function testEmptyCopyAttachmentHeaderAndTagListsAreLeftOut(): void
     {
         $this->emails()->send([
             'to' => 'user@example.com',
@@ -847,6 +866,8 @@ class EmailsTest extends TestCase
             'cc' => [],
             'bcc' => [],
             'attachments' => [],
+            'headers' => [],
+            'tags' => [],
         ]);
 
         $this->assertSame([
@@ -956,7 +977,13 @@ class EmailsTest extends TestCase
             ],
             'tracking with a template' => [$template + ['tracking' => false], 'invalid_form', 'tracking'],
             'sensitive with a template' => [$template + ['sensitive' => true], 'invalid_form', 'sensitive'],
-            'unknown option' => [$template + ['headers' => ['X-A' => 'b']], 'invalid_form', 'headers'],
+            'unknown option' => [$template + ['metadata' => ['a' => 'b']], 'invalid_form', 'metadata'],
+            'headers with a template' => [
+                $template + ['headers' => ['X-Entity-Ref-ID' => 'order-1234']],
+                'invalid_form',
+                'headers',
+            ],
+            'tags with a template' => [$template + ['tags' => ['plan' => 'pro']], 'invalid_form', 'tags'],
             'cc with a template' => [$template + ['cc' => 'boss@example.com'], 'invalid_form', 'cc'],
             'bcc with a template' => [$template + ['bcc' => ['boss@example.com']], 'invalid_form', 'bcc'],
             'attachments with a template' => [
@@ -990,6 +1017,10 @@ class EmailsTest extends TestCase
             'tracking a list' => [$code + ['tracking' => [true]], 'invalid_form', 'tracking'],
             'tracking kind not a bool' => [$code + ['tracking' => ['clicks' => 'yes']], 'invalid_form', 'tracking'],
             'sensitive not a bool' => [$code + ['sensitive' => 'yes'], 'invalid_form', 'sensitive'],
+            'headers as a string' => [$code + ['headers' => 'X-Entity-Ref-ID: order-1234'], 'invalid_form', 'headers'],
+            'headers as a list' => [$code + ['headers' => ['X-Entity-Ref-ID: order-1234']], 'invalid_form', 'headers'],
+            'tags as a string' => [$code + ['tags' => 'plan=pro'], 'invalid_form', 'tags'],
+            'tags as a list' => [$code + ['tags' => ['plan=pro']], 'invalid_form', 'tags'],
             'idempotency key with a space' => [
                 $template + ['idempotency_key' => 'welcome user'],
                 'invalid_idempotency_key',
@@ -1401,7 +1432,7 @@ class EmailsTest extends TestCase
         $previousTimezone = date_default_timezone_get();
         date_default_timezone_set($timezone);
         try {
-            $at = gmdate(DATE_RFC7231, $this->clock->now()->getTimestamp() + 10);
+            $at = gmdate('D, d M Y H:i:s \G\M\T', $this->clock->now()->getTimestamp() + 10);
             $this->reply([503, '{"code":"unavailable"}', ['retry-after: ' . $at]], [202, '{"message_id":"msg_1"}', []]);
             $start = $this->clock->now();
 

@@ -316,7 +316,7 @@ class ExceptionCapture
 
     private static function shouldCapture(): bool
     {
-        return self::$options['enabled'] && self::$client !== null;
+        return self::$options['enabled'] && self::$client !== null && !self::$client->isDisabled();
     }
 
     private static function shouldCaptureErrors(): bool

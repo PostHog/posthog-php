@@ -1,3 +1,67 @@
+## 4.32.1
+
+### Patch Changes
+
+- Deprecate `category` on email sends. Code-sent emails are transactional only, so a send that sets `category` now throws `invalid_form` on `category` before any request, pointing marketing email to a PostHog workflow. The client never sends `category`; a null `category` still counts as left out.
+
+## 4.32.0
+
+### Minor Changes
+
+- Add a `disabled` client option and `setDisabled()`/`isDisabled()` on `Client` and the `PostHog` facade, so a client can be built disabled (for example in tests) or turned off and back on at runtime. While disabled, capture, identify, alias, group identify and raw calls send nothing, flag evaluation returns defaults without a request, and no flag definitions, remote config or email are fetched or sent. Events already queued are still delivered. A client without a project API key stays disabled.
+
+## 4.31.0
+
+### Minor Changes
+
+- `emails()->send()` takes `headers` and `tags` on a `template_key` send. `headers` is an array of email header names to string values that PostHog puts on the email itself, and `tags` is an array of tag names to string values that PostHog adds to the email's events as `$email_tags`. The client checks only that each is an array of names to values, leaves an empty one out, and refuses either on a `template_id` send. PostHog checks the names, values, and limits.
+
+## 4.30.1
+
+### Patch Changes
+
+- Report a group filter without a group type index in a person condition as an unsupported definition when flag definitions load, so the unresolved reason no longer depends on condition order.
+
+## 4.30.0
+
+### Minor Changes
+
+- A send with `template_key` takes a `category`: the key of one of the project's message categories, such as `newsletter`. The client sends it only when you set it.
+
+## 4.29.0
+
+### Minor Changes
+
+- Local evaluation now handles early access feature flags (`feature_enrollment`) like the flags service. The person property `$feature_enrollment/<flag key>` decides the flag before its holdout and release conditions, also for group flags: `true` or `"true"` enables it and any other value disables it. Without that property the flag falls back to `/flags`, or stays unresolved with `onlyEvaluateLocally`, unless the key is listed as known absent.
+
+- Flag evaluation methods take an optional `deviceId` argument. Local evaluation buckets the person conditions of a flag with `bucketing_identifier: "device_id"` by the device id instead of the distinct id, for rollout and variant, and so does the holdout of a person-level flag, like the flags service. Without a `deviceId`, a non-empty string `$device_id` person property is used. Group conditions keep bucketing by their group key. Without a device id, a device-bucketed person condition whose filters match is inconclusive with reason `missing_context` whatever its rollout or variants, and so is a person-level holdout above 0%, including 100%. The flag then falls back to `/flags` unless only local evaluation is allowed. A non-empty `deviceId` is sent to `/flags` as the top-level `device_id`.
+
+## 4.28.0
+
+### Minor Changes
+
+- Flag evaluation methods take optional `personPropertyKeysKnownAbsent` and `groupPropertyKeysKnownAbsent` arguments listing property keys known to be absent. Local evaluation resolves a listed key without falling back to `/flags`: `is_not_set`, `is_not` and the `not_*` string operators match, and every other operator doesn't. An operator the SDK doesn't implement locally, such as `icontains_multi` or `between`, and an omitted or null condition value still fall back to `/flags`. A remote request carries the keys. A list over 1000 keys throws `InvalidArgumentException`. Remote `/flags` evaluation honors the keys on PostHog Cloud and on self-hosted PostHog from 2026-11-18 or later; older self-hosted servers ignore them, so their result can differ from local evaluation.
+
+### Patch Changes
+
+- Local evaluation now treats a group key that isn't a non-empty string or a number, such as `''`, `null`, a boolean or an array, as no key for its group type, like the flags service. A condition on that group type is skipped, and the key is never used for bucketing. This also fixes local results without known-absent keys.
+
+- Local evaluation now skips a condition aggregated by a group without a usable key one condition at a time, like the flags service, instead of resolving the whole group flag to `false`. A person condition (`aggregation_group_type_index: null`) in a group flag still runs, also when the flag is a dependency. A group flag with a holdout above 0% and no usable group key is inconclusive with reason `missing_context`, so it falls back to `/flags` unless only local evaluation is allowed.
+
+- Local evaluation now evaluates a flag dependency as if the referenced flag were evaluated directly with the same inputs, with its own aggregation, properties and bucketing identifier. A person flag that depends on a group flag reads the group's properties and hashes the group key. This also fixes local results without known-absent keys.
+
+## 4.27.2
+
+### Patch Changes
+
+- Local flag evaluation treats a filter type it cannot evaluate, such as a cohort's `person_metadata` filter on first seen, as inconclusive instead of matching it against a person property with the same key. A later condition can still decide the flag, and otherwise it falls back to `/flags`.
+
+## 4.27.1
+
+### Patch Changes
+
+- Email sends no longer trigger a PHP 8.5 deprecation notice when PostHog sends Retry-After as an HTTP date.
+
 ## 4.27.0
 
 ### Minor Changes

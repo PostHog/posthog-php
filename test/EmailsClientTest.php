@@ -75,6 +75,73 @@ class EmailsClientTest extends TestCase
         ], json_decode($requests[0]['body'], true));
     }
 
+    public function testANullCategoryIsLeftOutOfTheSendOverHttp(): void
+    {
+        $this->server = new LocalHttpServer([
+            ['status' => 202, 'body' => '{"message_id":"msg_1"}'],
+        ]);
+
+        $this->client()->emails()->send([
+            'to' => 'user@example.com',
+            'template_key' => 'monthly-news',
+            'subject' => 'This month',
+            'html' => '<p>News</p>',
+            'category' => null,
+        ]);
+
+        $requests = $this->server->requests();
+        $this->assertCount(1, $requests);
+        $this->assertEquals([
+            'template_key' => 'monthly-news',
+            'subject' => 'This month',
+            'html' => '<p>News</p>',
+            'to' => 'user@example.com',
+        ], json_decode($requests[0]['body'], true));
+    }
+
+    public static function categorizedSends(): array
+    {
+        $code = ['to' => 'user@example.com', 'template_key' => 'monthly-news', 'subject' => 'This month'];
+
+        return [
+            'a code send' => [$code + ['html' => '<p>News</p>', 'category' => 'newsletter']],
+            'an empty category' => [$code + ['html' => '<p>News</p>', 'category' => '']],
+            'a false category' => [$code + ['html' => '<p>News</p>', 'category' => false]],
+            'a code send with a file' => [$code + [
+                'text' => 'News',
+                'attachments' => [['filename' => 'news.txt', 'content' => 'News']],
+                'category' => 'newsletter',
+            ]],
+            'a template send' => [[
+                'to' => 'user@example.com',
+                'template_id' => '01890b4e-6f2a-7c3d-9e1f-2a3b4c5d6e7f',
+                'category' => 'newsletter',
+            ]],
+        ];
+    }
+
+    #[DataProvider('categorizedSends')]
+    public function testASetCategoryIsRefusedBeforeAnyRequestOverHttp(array $email): void
+    {
+        $this->server = new LocalHttpServer([
+            ['status' => 202, 'body' => '{"message_id":"msg_1"}'],
+        ]);
+
+        try {
+            $this->client()->emails()->send($email);
+            $this->fail('send() did not throw');
+        } catch (EmailError $error) {
+            $this->assertSame('invalid_form', $error->getErrorCode());
+            $this->assertSame('validation_error', $error->getErrorName());
+            $this->assertSame('category', $error->getField());
+            $this->assertNull($error->getStatusCode());
+            $this->assertStringContainsString('transactional only', $error->getMessage());
+            $this->assertStringContainsString('PostHog workflow', (string) $error->getFix());
+            $this->assertStringNotContainsString('Remove', (string) $error->getFix());
+        }
+        $this->assertSame([], $this->server->requests());
+    }
+
     public function testAFileIsUploadedWithAPlainPutBeforeTheSendOverHttp(): void
     {
         $file = "%PDF-1.7\n" . str_repeat("0 0 obj << >> endobj\n", 100);

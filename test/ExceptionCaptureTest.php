@@ -742,4 +742,32 @@ PHP;
             unlink($scriptPath);
         }
     }
+
+    public function testDisabledClientSkipsAutomaticCaptureWork(): void
+    {
+        $calls = 0;
+        $http = new MockedHttpClient('app.posthog.com');
+        $client = new Client('random_key', [
+            'debug' => true,
+            'disabled' => true,
+            'error_tracking' => [
+                'enabled' => true,
+                'context_provider' => static function () use (&$calls): array {
+                    $calls++;
+                    return [];
+                },
+            ],
+        ], $http, null, false);
+
+        try {
+            ExceptionCapture::handleException(new \RuntimeException('disabled boom'));
+            $this->fail('Expected the uncaught exception to be rethrown');
+        } catch (\RuntimeException $caught) {
+            $this->assertSame('disabled boom', $caught->getMessage());
+        }
+        $client->flush();
+
+        $this->assertSame([], array_filter($http->calls ?? [], fn ($call) => $call['path'] === '/batch/'));
+        $this->assertSame(0, $calls);
+    }
 }

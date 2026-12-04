@@ -14,6 +14,10 @@ final class TestCommand extends Command
 
     public function handle(PostHog $posthog): int
     {
+        if ($this->option('send') && $posthog->configured() && $posthog->isDisabled()) {
+            $this->warn('No event sent. PostHog is disabled (posthog.sdk.disabled or PostHog::setDisabled(true)).');
+            return self::FAILURE;
+        }
         if (!$this->option('send') || !$posthog->enabled()) {
             $this->warn('No event sent. Configure PostHog and pass --send to opt in.');
             return self::FAILURE;

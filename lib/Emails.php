@@ -98,6 +98,8 @@ final class Emails
         'capture_engagement',
         'sensitive',
         'tracking',
+        'headers',
+        'tags',
     ];
     private const ATTACHMENT_FIELDS = ['filename', 'content', 'content_type', 'content_id'];
     private const MAX_ATTACHMENTS = 10;
@@ -109,6 +111,10 @@ final class Emails
     private const TEMPLATE_FORM_WHY = "A template made in PostHog sets its own sender, subject, content, tracking "
         . "and sensitive setting, and follows the project's engagement setting.";
     private const CODE_FORM_WHY = 'A send with template_key takes its content from your code.';
+    private const CATEGORY_REFUSED = 'Code-sent emails are transactional only, so a send cannot take category, and no '
+        . 'email was sent.';
+    private const CATEGORY_FIX = 'Send marketing email through a PostHog workflow, which applies its message category '
+        . 'and unsubscribe handling.';
 
     private const SEND_NOT_DONE = 'no email was sent';
     private const GET_NOT_DONE = 'no email status was read';
@@ -184,7 +190,8 @@ final class Emails
      *   sends the content as is without storing it. To send a React email, render it to HTML in your app
      *   first. This form also takes `from` (a verified sender, such as `Acme <hello@example.com>`),
      *   `reply_to`, `cc` and `bcc` (one address or a list; at most 10 for `cc` and `bcc`), `attachments`,
-     *   `sensitive` and `tracking`. An empty `reply_to`, `cc`, `bcc` or `attachments` list is left out.
+     *   `sensitive`, `tracking`, `headers` and `tags`. An empty `reply_to`, `cc`, `bcc`,
+     *   `attachments`, `headers` or `tags` is left out.
      * - `attachments` is a list of at most 10 files, and the email can be at most 40 MB after Base64 encoding, which
      *   leaves about 29 MB for the files. The 40 MB counts the subject and the bodies, and the `html` twice without
      *   `text`, since PostHog derives the text from it. Each file is an array with `filename`, `content` (the file's
@@ -215,8 +222,31 @@ final class Emails
      * The client sends `sensitive` and `tracking` only when you set them, and they need a PostHog
      * version that takes them.
      *
+     * `headers` (added in 4.31.0) puts email headers on the email itself, not on the request to PostHog:
+     * an array of header names to string values, such as `['X-Entity-Ref-ID' => 'order-1234']`. PostHog
+     * takes at most 8: `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id`
+     * and any `X-` header, except `X-PostHog-` and `X-SES-` headers. A value is at most 870 ASCII
+     * characters without line breaks; only an `X-` header takes non-ASCII text, up to 200 UTF-8 bytes. A
+     * header PostHog sets itself, such as `List-Unsubscribe` on marketing email, keeps PostHog's value.
+     * PostHog refuses any other header with the code `invalid_header`.
+     *
+     * `tags` (added in 4.31.0) labels the email's events: an array of tag names to string values, such as
+     * `['plan' => 'pro']`. PostHog takes at most 10. A name is 1 to 64 letters, digits, `_` and `-`,
+     * starting with a letter or digit, and a value is 1 to 256 of the same characters. PostHog refuses
+     * any other tag with the code `invalid_tag`. The tags come back as `$email_tags` on the
+     * `$workflows_email_sent`, delivered, opened, clicked and bounced events, so you can break them down
+     * by a property such as `$email_tags.plan`.
+     *
+     * The client checks only that `headers` and `tags` are each an array of names to values, and sends
+     * them as given: PostHog checks the names, values and limits. Neither works on a `template_id` send,
+     * and PostHog's test sender refuses both with `sandbox_fields_unsupported`.
+     *
      * `capture_engagement` is deprecated: use `tracking` with `engagement` instead. It still works, but a
      * send can't set both. The client sends `capture_engagement` only when you set it.
+     *
+     * `category` is deprecated: code-sent emails are transactional only. A send that sets it throws
+     * `invalid_form` on `category` before any request; send marketing email through a PostHog workflow.
+     * A null `category` counts as left out. The client never sends `category`.
      *
      * A PostHog version that doesn't take a field yet, such as `cc`, refuses the send with an error that
      * names the field. It never drops the field and sends the rest.
@@ -283,6 +313,15 @@ final class Emails
      *         ['filename' => 'receipt.pdf', 'content' => file_get_contents($receiptPath)],
      *     ],
      * ]);
+     *
+     * $client->emails()->send([
+     *     'to' => 'user@example.com',
+     *     'template_key' => 'order-shipped',
+     *     'subject' => 'Your order shipped',
+     *     'html' => $renderedHtml,
+     *     'headers' => ['X-Entity-Ref-ID' => 'order-1234'],
+     *     'tags' => ['plan' => 'pro', 'flow' => 'order-shipped'],
+     * ]);
      * ```
      *
      * @param array{
@@ -309,7 +348,10 @@ final class Emails
      *     }>|null,
      *     sensitive?: bool|null,
      *     tracking?: bool|array{opens?: bool|null, clicks?: bool|null, engagement?: bool|null}|null,
-     *     capture_engagement?: bool|null
+     *     capture_engagement?: bool|null,
+     *     category?: string|null,
+     *     headers?: array<string, string>|null,
+     *     tags?: array<string, string>|null
      * } $email
      * @return SendEmailResult The accepted email. It means PostHog queued or scheduled the email, not that it
      *     was delivered.
@@ -522,6 +564,14 @@ final class Emails
     private function prepareSend(array $email): array
     {
         $email = array_filter($email, static fn($value): bool => $value !== null);
+        if (array_key_exists('category', $email)) {
+            throw new EmailError(
+                'invalid_form',
+                self::CATEGORY_REFUSED,
+                fix: self::CATEGORY_FIX,
+                field: 'category'
+            );
+        }
         [$to, $distinctId] = EmailRecipient::address($email);
         $hasTemplateId = array_key_exists('template_id', $email);
         if ($hasTemplateId === array_key_exists('template_key', $email)) {
@@ -750,6 +800,15 @@ final class Emails
         }
         if ($tracking !== null) {
             $content['tracking'] = $tracking;
+        }
+        foreach (['headers', 'tags'] as $field) {
+            $mapping = $email[$field] ?? [];
+            if (!is_array($mapping) || ($mapping !== [] && array_is_list($mapping))) {
+                throw self::invalid('invalid_form', "$field must be an array with a value per name.", $field);
+            }
+            if ($mapping !== []) {
+                $content[$field] = $mapping;
+            }
         }
 
         return [$content, $files];
@@ -1182,7 +1241,7 @@ final class Emails
         if (($this->isDisabled)()) {
             throw new EmailError(
                 'client_disabled',
-                "The PostHog client is disabled because it has no project API key, so $notDone."
+                "The PostHog client is disabled, so $notDone."
             );
         }
         $this->refuseWhenClosed($notDone);
