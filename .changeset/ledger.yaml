@@ -250,3 +250,8 @@ posthog-php@4.32.1:
   dir: ""
   intents:
     - revert-emails-send-category
+posthog-php@4.33.0:
+  dir: ""
+  intents:
+    - email-batch-sends
+    - scheduled-email-sends
