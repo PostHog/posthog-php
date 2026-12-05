@@ -894,15 +894,6 @@ jobs:
       CORE_VERSION: ${{ needs.prepare-release-candidate.outputs.core-version || needs.resume-check.outputs.core-version }}
       VERSION: ${{ needs.prepare-release-candidate.outputs.version || needs.resume-check.outputs.version }}
     steps:
-      - name: Notify Slack - Superseded
-        if: needs.release.outputs.superseded == 'true' && env.SLACK_TS != ''
-        uses: posthog/.github/.github/actions/slack-thread-reply@cb0979b67dcd585828b61ac45927eef4da8f6287 # main
-        with:
-          slack_bot_token: ${{ secrets.SLACK_CLIENT_LIBRARIES_BOT_TOKEN }}
-          slack_channel_id: ${{ vars.SLACK_APPROVALS_CLIENT_LIBRARIES_CHANNEL_ID }}
-          thread_ts: ${{ env.SLACK_TS }}
-          message: "⏭️ Skipped: a later release run already published every change from this run."
-          emoji_reaction: "fast_forward"
       - name: Notify Slack - Released
         if: needs.release.outputs.superseded != 'true' && env.SLACK_TS != ''
         uses: posthog/.github/.github/actions/slack-thread-reply@cb0979b67dcd585828b61ac45927eef4da8f6287 # main
@@ -912,18 +903,6 @@ jobs:
           thread_ts: ${{ env.SLACK_TS }}
           message: "🚀 Released ${{ env.CORE_CHANGED == 'true' && format('posthog-php@{0} and ', env.CORE_VERSION) || '' }}posthog-laravel@${{ env.VERSION }} successfully!"
           emoji_reaction: "rocket"
-      - name: Notify Slack - Superseded without an approval thread
-        if: needs.release.outputs.superseded == 'true' && env.SLACK_TS == ''
-        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
-        with:
-          method: chat.postMessage
-          token: ${{ secrets.SLACK_CLIENT_LIBRARIES_BOT_TOKEN }}
-          errors: true
-          payload: |
-            {
-              "channel": "${{ vars.SLACK_APPROVALS_CLIENT_LIBRARIES_CHANNEL_ID }}",
-              "text": "⏭️ Skipped release run ${{ github.run_id }}: a later release run already published every change from it."
-            }
       - name: Notify Slack - Released without an approval thread
         if: needs.release.outputs.superseded != 'true' && env.SLACK_TS == ''
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
