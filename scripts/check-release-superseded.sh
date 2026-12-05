@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prints superseded=true only when later releases on MAIN consumed every intent pending at SOURCE
-# and every version commit since SOURCE is fully published. Anything else prints superseded=false.
+# Prints superseded=true only when published version commits between SOURCE and MAIN released
+# every intent pending at SOURCE. Anything else, including any lookup failure, is not superseded.
 set -euo pipefail
 
 : "${SOURCE:?Source commit is required}"
@@ -36,29 +36,34 @@ pending=$(intents "$SOURCE")
 [ -n "$pending" ] || not_superseded "No intents were pending at $SOURCE"
 git merge-base --is-ancestor "$SOURCE" "$MAIN" || not_superseded "$MAIN does not descend from $SOURCE"
 remaining=$(intents "$MAIN")
-released_before=$(released "$SOURCE")
-released_after=$(released "$MAIN")
+commits=$(git rev-list --reverse "$SOURCE..$MAIN" -- .changeset/ledger.yaml)
+
+# The ledger changes in the version commit before publication, so each intent must be
+# recorded by a version commit whose releases all exist.
+covered=
+for commit in $commits; do
+  before=$(released "$commit^")
+  after=$(released "$commit")
+  added=$(grep -vxF -f <(printf '%s\n' "$before") <<< "$after" || true)
+  [ -n "$added" ] || continue
+  core=$(version "$commit" package.json)
+  previous_core=$(version "$commit^" package.json)
+  laravel=$(version "$commit" packages/laravel/package.json)
+  previous_laravel=$(version "$commit^" packages/laravel/package.json)
+  [ "$laravel" != "$previous_laravel" ] || not_superseded "$commit records intents without a Laravel release"
+  if [ "$core" != "$previous_core" ]; then
+    published "$SOURCE_REPOSITORY" "$core" "$commit" || not_superseded "posthog-php $core is not published from $commit"
+  fi
+  published "$SOURCE_REPOSITORY" "posthog-laravel-v$laravel" "$commit" || not_superseded "posthog-laravel-v$laravel is not published from $commit"
+  published "$DISTRIBUTION_REPOSITORY" "$laravel" || not_superseded "$DISTRIBUTION_REPOSITORY $laravel is not published"
+  covered+="$added"$'\n'
+done
 
 while IFS= read -r intent; do
   if grep -qxF "$intent" <<< "$remaining"; then
     not_superseded "Intent $intent is still pending on $MAIN"
   fi
-  if grep -qxF "$intent" <<< "$released_before" || ! grep -qxF "$intent" <<< "$released_after"; then
-    not_superseded "Intent $intent was not released between $SOURCE and $MAIN"
-  fi
+  grep -qxF "$intent" <<< "$covered" || not_superseded "Intent $intent was not released between $SOURCE and $MAIN"
 done <<< "$pending"
-
-# The ledger changes in the version commit before publication, so require each release to exist.
-for commit in $(git rev-list --reverse "$SOURCE..$MAIN" -- .changeset/ledger.yaml); do
-  core=$(version "$commit" package.json)
-  laravel=$(version "$commit" packages/laravel/package.json)
-  if [ "$core" != "$(version "$commit^" package.json)" ]; then
-    published "$SOURCE_REPOSITORY" "$core" "$commit" || not_superseded "posthog-php $core is not published from $commit"
-  fi
-  if [ "$laravel" != "$(version "$commit^" packages/laravel/package.json)" ]; then
-    published "$SOURCE_REPOSITORY" "posthog-laravel-v$laravel" "$commit" || not_superseded "posthog-laravel-v$laravel is not published from $commit"
-    published "$DISTRIBUTION_REPOSITORY" "$laravel" || not_superseded "$DISTRIBUTION_REPOSITORY $laravel is not published"
-  fi
-done
 
 echo 'superseded=true'
