@@ -57,8 +57,8 @@ published() {
 pending=$(intents "$SOURCE")
 [ -n "$pending" ] || not_superseded "No intents were pending at $SOURCE"
 git merge-base --is-ancestor "$SOURCE" "$MAIN" || not_superseded "$MAIN does not descend from $SOURCE"
-remaining=$(intents "$MAIN")
-commits=$(git rev-list --reverse "$SOURCE..$MAIN" -- .changeset/ledger.yaml)
+remaining=$(intents "$MAIN" | cut -d ' ' -f 2)
+commits=$(git rev-list --reverse --ancestry-path "$SOURCE..$MAIN" -- .changeset/ledger.yaml)
 
 # The ledger changes in the version commit before publication, so only a version commit whose
 # releases all exist can cover an intent. Others are skipped, since a failed bump may be reverted.
@@ -106,7 +106,7 @@ for commit in $commits; do
 done
 
 while IFS=' ' read -r _ intent; do
-  if cut -d ' ' -f 2 <<< "$remaining" | grep -qxF -- "$intent"; then
+  if grep -qxF -- "$intent" <<< "$remaining"; then
     not_superseded "Intent $intent is still pending on $MAIN"
   fi
   grep -qxF -- "$intent" <<< "$covered" || not_superseded "Intent $intent was not released between $SOURCE and $MAIN"
