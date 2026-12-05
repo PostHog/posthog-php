@@ -912,6 +912,18 @@ jobs:
           thread_ts: ${{ env.SLACK_TS }}
           message: "🚀 Released ${{ env.CORE_CHANGED == 'true' && format('posthog-php@{0} and ', env.CORE_VERSION) || '' }}posthog-laravel@${{ env.VERSION }} successfully!"
           emoji_reaction: "rocket"
+      - name: Notify Slack - Superseded without an approval thread
+        if: needs.release.outputs.superseded == 'true' && env.SLACK_TS == ''
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
+        with:
+          method: chat.postMessage
+          token: ${{ secrets.SLACK_CLIENT_LIBRARIES_BOT_TOKEN }}
+          errors: true
+          payload: |
+            {
+              "channel": "${{ vars.SLACK_APPROVALS_CLIENT_LIBRARIES_CHANNEL_ID }}",
+              "text": "⏭️ Skipped release run ${{ github.run_id }}: a later release run already published every change from it."
+            }
       - name: Notify Slack - Released without an approval thread
         if: needs.release.outputs.superseded != 'true' && env.SLACK_TS == ''
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0

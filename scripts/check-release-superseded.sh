@@ -60,8 +60,32 @@ git merge-base --is-ancestor "$SOURCE" "$MAIN" || not_superseded "$MAIN does not
 remaining=$(intents "$MAIN")
 commits=$(git rev-list --reverse "$SOURCE..$MAIN" -- .changeset/ledger.yaml)
 
-# The ledger changes in the version commit before publication, so each intent must be
-# recorded by a version commit whose releases all exist.
+# The ledger changes in the version commit before publication, so only a version commit whose
+# releases all exist can cover an intent. Others are skipped, since a failed bump may be reverted.
+release_published() {
+  local commit=$1 core previous_core laravel previous_laravel
+  core=$(version "$commit" package.json)
+  previous_core=$(version "$commit^" package.json)
+  laravel=$(version "$commit" packages/laravel/package.json)
+  previous_laravel=$(version "$commit^" packages/laravel/package.json)
+  if [ "$laravel" = "$previous_laravel" ]; then
+    echo "$commit records intents without a Laravel release" >&2
+    return 1
+  fi
+  if [ "$core" != "$previous_core" ] && ! published "$SOURCE_REPOSITORY" "$core" "$commit"; then
+    echo "posthog-php $core is not published from $commit" >&2
+    return 1
+  fi
+  if ! published "$SOURCE_REPOSITORY" "posthog-laravel-v$laravel" "$commit"; then
+    echo "posthog-laravel-v$laravel is not published from $commit" >&2
+    return 1
+  fi
+  if ! published "$DISTRIBUTION_REPOSITORY" "$laravel"; then
+    echo "$DISTRIBUTION_REPOSITORY $laravel is not published" >&2
+    return 1
+  fi
+}
+
 covered=
 for commit in $commits; do
   before=$(released "$commit^")
@@ -69,23 +93,14 @@ for commit in $commits; do
   parent_intents=$(intents "$commit^")
   relevant=
   while IFS=' ' read -r blob intent; do
-    if grep -qxF -- "$intent" <<< "$after" && ! grep -qxF -- "$intent" <<< "$before"; then
-      grep -qxF -- "$blob $intent" <<< "$parent_intents" || not_superseded "Intent $intent changed before $commit released it"
+    if grep -qxF -- "$intent" <<< "$after" && ! grep -qxF -- "$intent" <<< "$before" &&
+      grep -qxF -- "$blob $intent" <<< "$parent_intents"; then
       relevant+="$intent"$'\n'
     fi
   done <<< "$pending"
-  [ -n "$relevant" ] || continue
-  core=$(version "$commit" package.json)
-  previous_core=$(version "$commit^" package.json)
-  laravel=$(version "$commit" packages/laravel/package.json)
-  previous_laravel=$(version "$commit^" packages/laravel/package.json)
-  [ "$laravel" != "$previous_laravel" ] || not_superseded "$commit records intents without a Laravel release"
-  if [ "$core" != "$previous_core" ]; then
-    published "$SOURCE_REPOSITORY" "$core" "$commit" || not_superseded "posthog-php $core is not published from $commit"
+  if [ -n "$relevant" ] && release_published "$commit"; then
+    covered+="$relevant"
   fi
-  published "$SOURCE_REPOSITORY" "posthog-laravel-v$laravel" "$commit" || not_superseded "posthog-laravel-v$laravel is not published from $commit"
-  published "$DISTRIBUTION_REPOSITORY" "$laravel" || not_superseded "$DISTRIBUTION_REPOSITORY $laravel is not published"
-  covered+="$relevant"
 done
 
 while IFS=' ' read -r _ intent; do
