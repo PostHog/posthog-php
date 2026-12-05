@@ -2,6 +2,7 @@
 # Prints superseded=true only when published version commits between SOURCE and MAIN released
 # every intent pending at SOURCE, unchanged. Anything else, including any lookup failure, is not superseded.
 set -euo pipefail
+shopt -s inherit_errexit
 
 : "${SOURCE:?Source commit is required}"
 : "${MAIN:?Main commit is required}"
@@ -23,7 +24,7 @@ unexpected() {
 
 intents() {
   local entries blob name
-  entries=$(git ls-tree -z "$1" .changeset/ | tr '\0' '\n')
+  entries=$(git ls-tree -z "$1" .changeset/ | tr '\0' '\n') || return 1
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
     [[ "$entry" =~ ^100644\ blob\ ([0-9a-f]+)$'\t'\.changeset/(.+)$ ]] || unexpected "Unexpected changeset entry at $1: $entry"
@@ -32,7 +33,7 @@ intents() {
     case $name in
       ledger.yaml) ;;
       *.md)
-        [[ "$name" =~ ^[A-Za-z0-9_-]+\.md$ ]] || unexpected "Unsupported intent name at $1: $name"
+        [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*\.md$ ]] || unexpected "Unsupported intent name at $1: $name"
         echo "$blob ${name%.md}" ;;
       *) unexpected "Unexpected changeset file at $1: $name" ;;
     esac
@@ -68,8 +69,8 @@ for commit in $commits; do
   parent_intents=$(intents "$commit^")
   relevant=
   while IFS=' ' read -r blob intent; do
-    if grep -qxF "$intent" <<< "$after" && ! grep -qxF "$intent" <<< "$before"; then
-      grep -qxF "$blob $intent" <<< "$parent_intents" || not_superseded "Intent $intent changed before $commit released it"
+    if grep -qxF -- "$intent" <<< "$after" && ! grep -qxF -- "$intent" <<< "$before"; then
+      grep -qxF -- "$blob $intent" <<< "$parent_intents" || not_superseded "Intent $intent changed before $commit released it"
       relevant+="$intent"$'\n'
     fi
   done <<< "$pending"
@@ -88,10 +89,10 @@ for commit in $commits; do
 done
 
 while IFS=' ' read -r _ intent; do
-  if grep -q " $intent\$" <<< "$remaining"; then
+  if cut -d ' ' -f 2 <<< "$remaining" | grep -qxF -- "$intent"; then
     not_superseded "Intent $intent is still pending on $MAIN"
   fi
-  grep -qxF "$intent" <<< "$covered" || not_superseded "Intent $intent was not released between $SOURCE and $MAIN"
+  grep -qxF -- "$intent" <<< "$covered" || not_superseded "Intent $intent was not released between $SOURCE and $MAIN"
 done <<< "$pending"
 
 echo 'superseded=true'
