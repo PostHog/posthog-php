@@ -27,15 +27,15 @@ intents() {
   entries=$(git ls-tree -z "$1" .changeset/ | tr '\0' '\n') || return 1
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
-    [[ "$entry" =~ ^100644\ blob\ ([0-9a-f]+)$'\t'\.changeset/(.+)$ ]] || unexpected "Unexpected changeset entry at $1: $entry"
+    [[ "$entry" =~ ^100644\ blob\ ([0-9a-f]+)$'\t'\.changeset/(.+)$ ]] || unexpected "Unexpected changeset entry at $1"
     blob=${BASH_REMATCH[1]}
     name=${BASH_REMATCH[2]}
     case $name in
       ledger.yaml) ;;
       *.md)
-        [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*\.md$ ]] || unexpected "Unsupported intent name at $1: $name"
+        [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*\.md$ ]] || unexpected "Unsupported intent name at $1"
         echo "$blob ${name%.md}" ;;
-      *) unexpected "Unexpected changeset file at $1: $name" ;;
+      *) unexpected "Unexpected changeset file at $1" ;;
     esac
   done <<< "$entries"
 }
@@ -45,7 +45,13 @@ released() {
 }
 
 version() {
-  git show "$1:$2" | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])'
+  local value
+  value=$(git show "$1:$2" | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])') || return 1
+  if [[ ! "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Unexpected version in $1:$2" >&2
+    return 1
+  fi
+  echo "$value"
 }
 
 published() {
@@ -63,7 +69,7 @@ commits=$(git rev-list --reverse --ancestry-path "$SOURCE..$MAIN" -- .changeset/
 # The ledger changes in the version commit before publication, so only a version commit whose
 # releases all exist can cover an intent. Others are skipped, since a failed bump may be reverted.
 release_published() {
-  local commit=$1 core previous_core laravel previous_laravel
+  local commit=$1 core previous_core laravel previous_laravel distribution_commit
   core=$(version "$commit" package.json) || return 1
   previous_core=$(version "$commit^" package.json) || return 1
   laravel=$(version "$commit" packages/laravel/package.json) || return 1
@@ -80,9 +86,13 @@ release_published() {
     echo "posthog-laravel-v$laravel is not published from $commit" >&2
     return 1
   fi
-  # The distribution records the commit its release was prepared from, the version commit's parent.
-  if ! published "$DISTRIBUTION_REPOSITORY" "$laravel" ||
-    [ "$(gh api "repos/$DISTRIBUTION_REPOSITORY/contents/posthog-source.json?ref=$laravel" --jq '.content' | base64 --decode | jq -r '"\(.repository) \(.tag) \(.commit)"')" != "$SOURCE_REPOSITORY posthog-laravel-v$laravel $(git rev-parse "$commit^")" ]; then
+  # The source release notes record the distribution commit, and the distribution records the
+  # commit its release was prepared from, which is the version commit's parent.
+  distribution_commit=$(gh api "repos/$SOURCE_REPOSITORY/releases/tags/posthog-laravel-v$laravel" --jq '.body' |
+    sed -n "s|^Distribution: $DISTRIBUTION_REPOSITORY@\([0-9a-f]\{40\}\)\$|\1|p") || return 1
+  if [[ ! "$distribution_commit" =~ ^[0-9a-f]{40}$ ]] ||
+    ! published "$DISTRIBUTION_REPOSITORY" "$laravel" "$distribution_commit" ||
+    [ "$(gh api "repos/$DISTRIBUTION_REPOSITORY/contents/posthog-source.json?ref=$distribution_commit" --jq '.content' | base64 --decode | jq -r '"\(.repository) \(.tag) \(.commit)"')" != "$SOURCE_REPOSITORY posthog-laravel-v$laravel $(git rev-parse "$commit^")" ]; then
     echo "$DISTRIBUTION_REPOSITORY $laravel is not published from $commit^" >&2
     return 1
   fi
