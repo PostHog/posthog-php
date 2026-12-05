@@ -64,10 +64,10 @@ commits=$(git rev-list --reverse "$SOURCE..$MAIN" -- .changeset/ledger.yaml)
 # releases all exist can cover an intent. Others are skipped, since a failed bump may be reverted.
 release_published() {
   local commit=$1 core previous_core laravel previous_laravel
-  core=$(version "$commit" package.json)
-  previous_core=$(version "$commit^" package.json)
-  laravel=$(version "$commit" packages/laravel/package.json)
-  previous_laravel=$(version "$commit^" packages/laravel/package.json)
+  core=$(version "$commit" package.json) || return 1
+  previous_core=$(version "$commit^" package.json) || return 1
+  laravel=$(version "$commit" packages/laravel/package.json) || return 1
+  previous_laravel=$(version "$commit^" packages/laravel/package.json) || return 1
   if [ "$laravel" = "$previous_laravel" ]; then
     echo "$commit records intents without a Laravel release" >&2
     return 1
@@ -80,8 +80,10 @@ release_published() {
     echo "posthog-laravel-v$laravel is not published from $commit" >&2
     return 1
   fi
-  if ! published "$DISTRIBUTION_REPOSITORY" "$laravel"; then
-    echo "$DISTRIBUTION_REPOSITORY $laravel is not published" >&2
+  # The distribution records the commit its release was prepared from, the version commit's parent.
+  if ! published "$DISTRIBUTION_REPOSITORY" "$laravel" ||
+    [ "$(gh api "repos/$DISTRIBUTION_REPOSITORY/contents/posthog-source.json?ref=$laravel" --jq '.content' | base64 --decode | jq -r '"\(.repository) \(.tag) \(.commit)"')" != "$SOURCE_REPOSITORY posthog-laravel-v$laravel $(git rev-parse "$commit^")" ]; then
+    echo "$DISTRIBUTION_REPOSITORY $laravel is not published from $commit^" >&2
     return 1
   fi
 }
