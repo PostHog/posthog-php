@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prints superseded=true only when published version commits between SOURCE and MAIN released
-# every intent pending at SOURCE. Anything else, including any lookup failure, is not superseded.
+# every intent pending at SOURCE, unchanged. Anything else, including any lookup failure, is not superseded.
 set -euo pipefail
 
 : "${SOURCE:?Source commit is required}"
@@ -8,8 +8,35 @@ set -euo pipefail
 : "${SOURCE_REPOSITORY:?Source repository is required}"
 : "${DISTRIBUTION_REPOSITORY:?Distribution repository is required}"
 
+not_superseded() {
+  echo "$1" >&2
+  echo 'superseded=false'
+  exit 0
+}
+
+# Prints "<blob> <intent>" for each pending intent file. Runs in command substitutions,
+# so it fails the whole script on unexpected entries instead of calling not_superseded.
+unexpected() {
+  echo "$1" >&2
+  exit 1
+}
+
 intents() {
-  git ls-tree --name-only "$1" .changeset/ | sed -n 's|^\.changeset/\(.*\)\.md$|\1|p'
+  local entries blob name
+  entries=$(git ls-tree -z "$1" .changeset/ | tr '\0' '\n')
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    [[ "$entry" =~ ^100644\ blob\ ([0-9a-f]+)$'\t'\.changeset/(.+)$ ]] || unexpected "Unexpected changeset entry at $1: $entry"
+    blob=${BASH_REMATCH[1]}
+    name=${BASH_REMATCH[2]}
+    case $name in
+      ledger.yaml) ;;
+      *.md)
+        [[ "$name" =~ ^[A-Za-z0-9_-]+\.md$ ]] || unexpected "Unsupported intent name at $1: $name"
+        echo "$blob ${name%.md}" ;;
+      *) unexpected "Unexpected changeset file at $1: $name" ;;
+    esac
+  done <<< "$entries"
 }
 
 released() {
@@ -18,12 +45,6 @@ released() {
 
 version() {
   git show "$1:$2" | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])'
-}
-
-not_superseded() {
-  echo "$1" >&2
-  echo 'superseded=false'
-  exit 0
 }
 
 published() {
@@ -44,8 +65,15 @@ covered=
 for commit in $commits; do
   before=$(released "$commit^")
   after=$(released "$commit")
-  added=$(grep -vxF -f <(printf '%s\n' "$before") <<< "$after" || true)
-  [ -n "$added" ] || continue
+  parent_intents=$(intents "$commit^")
+  relevant=
+  while IFS=' ' read -r blob intent; do
+    if grep -qxF "$intent" <<< "$after" && ! grep -qxF "$intent" <<< "$before"; then
+      grep -qxF "$blob $intent" <<< "$parent_intents" || not_superseded "Intent $intent changed before $commit released it"
+      relevant+="$intent"$'\n'
+    fi
+  done <<< "$pending"
+  [ -n "$relevant" ] || continue
   core=$(version "$commit" package.json)
   previous_core=$(version "$commit^" package.json)
   laravel=$(version "$commit" packages/laravel/package.json)
@@ -56,11 +84,11 @@ for commit in $commits; do
   fi
   published "$SOURCE_REPOSITORY" "posthog-laravel-v$laravel" "$commit" || not_superseded "posthog-laravel-v$laravel is not published from $commit"
   published "$DISTRIBUTION_REPOSITORY" "$laravel" || not_superseded "$DISTRIBUTION_REPOSITORY $laravel is not published"
-  covered+="$added"$'\n'
+  covered+="$relevant"
 done
 
-while IFS= read -r intent; do
-  if grep -qxF "$intent" <<< "$remaining"; then
+while IFS=' ' read -r _ intent; do
+  if grep -q " $intent\$" <<< "$remaining"; then
     not_superseded "Intent $intent is still pending on $MAIN"
   fi
   grep -qxF "$intent" <<< "$covered" || not_superseded "Intent $intent was not released between $SOURCE and $MAIN"
