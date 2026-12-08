@@ -276,6 +276,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+    outputs:
+      superseded: ${{ steps.freshness.outputs.publish == 'false' }}
     steps:
       - name: Notify Slack - Approved
         if: needs.notify-approval-needed.outputs.slack_ts != ''
@@ -296,6 +298,7 @@ jobs:
           name: release-candidate-${{ needs.prepare-release-candidate.outputs.source }}
           path: ${{ runner.temp }}/candidate
       - name: Recheck main, unused refs and all approved artifact digests
+        id: freshness
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_REPOSITORY: ${{ github.repository }}
@@ -311,6 +314,12 @@ jobs:
           set -euo pipefail
           MAIN_SHA=$(gh api "repos/$SOURCE_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
           if [ "$MAIN_SHA" != "$EXPECTED_SOURCE" ]; then
+            git fetch --quiet --no-tags origin "$MAIN_SHA"
+            if [ "$(SOURCE="$EXPECTED_SOURCE" MAIN="$MAIN_SHA" bash scripts/check-release-superseded.sh)" = superseded=true ]; then
+              echo "::notice::main moved to $MAIN_SHA and already released every change intent from $EXPECTED_SOURCE. Skipping publication."
+              echo 'publish=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             echo "::error::main is at $MAIN_SHA, but this release run was prepared from $EXPECTED_SOURCE. This run is stale. Use the latest release run for main instead of re-running this one."
             exit 1
           fi
@@ -318,9 +327,11 @@ jobs:
           echo "$EXPECTED_PATCH  $RUNNER_TEMP/candidate/release.patch" | sha256sum --check --strict
           echo "$EXPECTED_ARCHIVE  $RUNNER_TEMP/candidate/package.tar.gz" | sha256sum --check --strict
           echo "$EXPECTED_MANIFEST  $RUNNER_TEMP/candidate/candidate.json" | sha256sum --check --strict
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
           git apply --index "$RUNNER_TEMP/candidate/release.patch"
           python3 scripts/release.py validate --candidate "$RUNNER_TEMP/candidate"
       - name: Get GitHub App token
+        if: steps.freshness.outputs.publish == 'true'
         id: releaser
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -331,6 +342,7 @@ jobs:
           permission-contents: write
           skip-token-revoke: true  # Revoked explicitly below.
       - name: Atomic GitHub-signed shared version commit
+        if: steps.freshness.outputs.publish == 'true'
         id: commit-version-bump
         env:
           GH_TOKEN: ${{ steps.releaser.outputs.token }}
@@ -338,6 +350,7 @@ jobs:
         run: |
           python3 scripts/commit_release.py --checkout "$GITHUB_WORKSPACE" --repository "$REPOSITORY" --mode source --message "chore: update package versions [version bump] [skip ci]" >> "$GITHUB_OUTPUT"
       - name: Require verified source signature
+        if: steps.freshness.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ steps.releaser.outputs.token }}
           REPOSITORY: ${{ github.repository }}
@@ -347,7 +360,7 @@ jobs:
           test "$(gh api "repos/$REPOSITORY/commits/$COMMIT" --jq '.commit.verification.verified')" = true
       - name: Publish core GitHub release only when its version changed
         id: publish-core
-        if: needs.prepare-release-candidate.outputs.core-changed == 'true'
+        if: steps.freshness.outputs.publish == 'true' && needs.prepare-release-candidate.outputs.core-changed == 'true'
         env:
           GH_TOKEN: ${{ steps.releaser.outputs.token }}
           REPOSITORY: ${{ github.repository }}
@@ -360,12 +373,14 @@ jobs:
           GH_TOKEN: ${{ steps.releaser.outputs.token }}
         run: gh api --method DELETE /installation/token
       - name: Checkout shared version commit
+        if: steps.freshness.outputs.publish == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.commit-version-bump.outputs.commit-hash }}
           fetch-depth: 0
           persist-credentials: false
       - name: Recheck refs, main and approved candidate digests
+        if: steps.freshness.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_REPOSITORY: ${{ github.repository }}
@@ -388,15 +403,18 @@ jobs:
           echo "$EXPECTED_MANIFEST  $RUNNER_TEMP/candidate/candidate.json" | sha256sum --check --strict
           python3 scripts/release.py validate --candidate "$RUNNER_TEMP/candidate"
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2.40.0
+        if: steps.freshness.outputs.publish == 'true'
         with:
           php-version: '8.4'
           extensions: curl, mbstring, dom, xml, sqlite3, pdo_sqlite
           tools: composer
       - name: Wait for the exact published core and verify production dependencies
+        if: steps.freshness.outputs.publish == 'true'
         env:
           CORE_VERSION: ${{ needs.prepare-release-candidate.outputs.core-version }}
         run: bash scripts/verify-laravel-production-dependencies.sh
       - name: Require signed source commit
+        if: steps.freshness.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -405,11 +423,13 @@ jobs:
           test -n "$COMMIT"
           test "$(gh api "repos/$REPOSITORY/commits/$COMMIT" --jq '.commit.verification.verified')" = true
       - name: Resolve distribution repository
+        if: steps.freshness.outputs.publish == 'true'
         id: distribution-repository
         env:
           DISTRIBUTION_REPOSITORY: ${{ vars.LARAVEL_DISTRIBUTION_REPOSITORY }}
         run: python3 scripts/resolve_distribution_repository.py >> "$GITHUB_OUTPUT"
       - name: Get distribution GitHub App token
+        if: steps.freshness.outputs.publish == 'true'
         id: distribution-releaser
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -420,6 +440,7 @@ jobs:
           permission-contents: write
           skip-token-revoke: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.freshness.outputs.publish == 'true'
         with:
           repository: ${{ vars.LARAVEL_DISTRIBUTION_REPOSITORY }}
           ref: main
@@ -427,10 +448,12 @@ jobs:
           token: ${{ steps.distribution-releaser.outputs.token }}
           persist-credentials: false
       - name: Replace dedicated distribution tree with package-only files
+        if: steps.freshness.outputs.publish == 'true'
         env:
           REPOSITORY: ${{ vars.LARAVEL_DISTRIBUTION_REPOSITORY }}
         run: python3 scripts/release.py install --candidate "$RUNNER_TEMP/candidate" --destination "$GITHUB_WORKSPACE/laravel-distribution" --repository "$REPOSITORY"
       - name: Atomic GitHub-signed distribution commit
+        if: steps.freshness.outputs.publish == 'true'
         id: distribution-commit
         env:
           GH_TOKEN: ${{ steps.distribution-releaser.outputs.token }}
@@ -440,6 +463,7 @@ jobs:
         run: |
           python3 scripts/commit_release.py --checkout "$GITHUB_WORKSPACE/laravel-distribution" --repository "$REPOSITORY" --mode distribution --candidate "$RUNNER_TEMP/candidate" --message "Release $VERSION from source $SOURCE" >> "$GITHUB_OUTPUT"
       - name: Publish distribution version
+        if: steps.freshness.outputs.publish == 'true'
         id: publish-distribution
         env:
           GH_TOKEN: ${{ steps.distribution-releaser.outputs.token }}
@@ -452,6 +476,7 @@ jobs:
           test "$(gh api "repos/$REPOSITORY/commits/$COMMIT" --jq '.commit.verification.verified')" = true
           gh release create "$VERSION" --repo "$REPOSITORY" --target "$COMMIT" --title "$VERSION" --notes-file "$RUNNER_TEMP/candidate/notes.md"
       - name: Get source GitHub App token
+        if: steps.freshness.outputs.publish == 'true'
         id: source-releaser
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -462,6 +487,7 @@ jobs:
           permission-contents: write
           skip-token-revoke: false
       - name: Publish independent source release and archive
+        if: steps.freshness.outputs.publish == 'true'
         id: publish-laravel
         env:
           GH_TOKEN: ${{ steps.source-releaser.outputs.token }}
@@ -869,7 +895,7 @@ jobs:
       VERSION: ${{ needs.prepare-release-candidate.outputs.version || needs.resume-check.outputs.version }}
     steps:
       - name: Notify Slack - Released
-        if: env.SLACK_TS != ''
+        if: needs.release.outputs.superseded != 'true' && env.SLACK_TS != ''
         uses: posthog/.github/.github/actions/slack-thread-reply@cb0979b67dcd585828b61ac45927eef4da8f6287 # main
         with:
           slack_bot_token: ${{ secrets.SLACK_CLIENT_LIBRARIES_BOT_TOKEN }}
@@ -878,7 +904,7 @@ jobs:
           message: "🚀 Released ${{ env.CORE_CHANGED == 'true' && format('posthog-php@{0} and ', env.CORE_VERSION) || '' }}posthog-laravel@${{ env.VERSION }} successfully!"
           emoji_reaction: "rocket"
       - name: Notify Slack - Released without an approval thread
-        if: env.SLACK_TS == ''
+        if: needs.release.outputs.superseded != 'true' && env.SLACK_TS == ''
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           method: chat.postMessage
