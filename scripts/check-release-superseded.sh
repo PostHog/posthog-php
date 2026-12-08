@@ -40,15 +40,42 @@ intents() {
   done <<< "$entries"
 }
 
-# pnpm writes the ledger in block style. Anything else could hide an intent that a later rewrite
-# would then show as newly released.
+# Prints the packages an intent file bumps.
+targets() {
+  git cat-file blob "$1" | awk '
+    NR == 1 { if ($0 != "---") exit 1; next }
+    $0 == "---" { closed = 1; exit }
+    /^"posthog-(php|laravel)": (patch|minor|major)$/ { split($0, field, "\""); print field[2]; found = 1; next }
+    { exit 1 }
+    END { if (!closed || !found) exit 1 }' || unexpected "Unexpected intent front matter in blob $1"
+}
+
+# Prints "<package>@<version> <intent>" for each ledger record. pnpm writes the ledger in block
+# style with each package in its own directory. Anything else could hide an intent that a later
+# rewrite would then show as newly released, or record it under the wrong package.
 released() {
-  local ledger
-  ledger=$(git show "$1:.changeset/ledger.yaml") || return 1
-  if grep -qEv '^(posthog-(php|laravel)@[0-9]+\.[0-9]+\.[0-9]+:|  dir: (""|packages/laravel)|  intents:|    - [A-Za-z0-9][A-Za-z0-9_-]*)$' <<< "$ledger"; then
-    unexpected "Unexpected ledger format at $1"
-  fi
-  sed -n 's/^    - //p' <<< "$ledger"
+  git show "$1:.changeset/ledger.yaml" | awk '
+    function finish() { if (key != "" && state != 4) exit 1 }
+    /^posthog-(php|laravel)@[0-9]+\.[0-9]+\.[0-9]+:$/ {
+      finish(); key = substr($0, 1, length($0) - 1); state = 1
+      dir = key ~ /^posthog-php@/ ? "  dir: \"\"" : "  dir: packages/laravel"; next
+    }
+    state == 1 && $0 == dir { state = 2; next }
+    state == 2 && $0 == "  intents:" { state = 3; next }
+    state >= 3 && /^    - [A-Za-z0-9][A-Za-z0-9_-]*$/ { print key, substr($0, 7); state = 4; next }
+    { exit 1 }
+    END { finish() }' || unexpected "Unexpected ledger format at $1"
+}
+
+# Prints the version a commit gives each package, after checking each name still owns its directory.
+versions() {
+  local commit=$1 core laravel
+  [ "$(git show "$commit:package.json" | jq -r .name)" = posthog-php ] &&
+    [ "$(git show "$commit:packages/laravel/package.json" | jq -r .name)" = posthog-laravel ] ||
+    { echo "Unexpected package names at $commit" >&2; return 1; }
+  core=$(version "$commit" package.json) || return 1
+  laravel=$(version "$commit" packages/laravel/package.json) || return 1
+  echo "posthog-php@$core posthog-laravel@$laravel"
 }
 
 version() {
@@ -69,6 +96,7 @@ published() {
 
 pending=$(intents "$SOURCE")
 [ -n "$pending" ] || not_superseded "No intents were pending at $SOURCE"
+while IFS=' ' read -r blob _; do targets "$blob" > /dev/null; done <<< "$pending"
 git merge-base --is-ancestor "$SOURCE" "$MAIN" || not_superseded "$MAIN does not descend from $SOURCE"
 remaining=$(intents "$MAIN" | cut -d ' ' -f 2)
 commits=$(git rev-list --reverse --ancestry-path "$SOURCE..$MAIN" -- .changeset/ledger.yaml)
@@ -109,13 +137,21 @@ covered=
 for commit in $commits; do
   before=$(released "$commit^")
   after=$(released "$commit")
+  before_keys=$(cut -d ' ' -f 1 <<< "$before")
   parent_intents=$(intents "$commit^")
+  releases=$(versions "$commit") || continue
   relevant=
   while IFS=' ' read -r blob intent; do
-    if grep -qxF -- "$intent" <<< "$after" && ! grep -qxF -- "$intent" <<< "$before" &&
-      grep -qxF -- "$blob $intent" <<< "$parent_intents"; then
-      relevant+="$intent"$'\n'
-    fi
+    grep -qxF -- "$blob $intent" <<< "$parent_intents" || continue
+    # Each package the intent bumps must record it under the new version this commit releases.
+    recorded=true
+    for package in $(targets "$blob"); do
+      release=$(tr ' ' '\n' <<< "$releases" | grep -F -- "$package@")
+      if ! grep -qxF -- "$release $intent" <<< "$after" || grep -qxF -- "$release" <<< "$before_keys"; then
+        recorded=false
+      fi
+    done
+    [ "$recorded" = false ] || relevant+="$intent"$'\n'
   done <<< "$pending"
   if [ -n "$relevant" ] && release_published "$commit"; then
     covered+="$relevant"
