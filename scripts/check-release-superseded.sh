@@ -24,7 +24,7 @@ unexpected() {
 
 intents() {
   local entries blob name
-  entries=$(git ls-tree -z "$1" .changeset/ | tr '\0' '\n') || return 1
+  entries=$(git ls-tree "$1" -- .changeset/) || return 1
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
     [[ "$entry" =~ ^100644\ blob\ ([0-9a-f]+)$'\t'\.changeset/(.+)$ ]] || unexpected "Unexpected changeset entry at $1"
@@ -40,8 +40,15 @@ intents() {
   done <<< "$entries"
 }
 
+# pnpm writes the ledger in block style. Anything else could hide an intent that a later rewrite
+# would then show as newly released.
 released() {
-  git show "$1:.changeset/ledger.yaml" | sed -n 's/^ *- \(.*\)$/\1/p'
+  local ledger
+  ledger=$(git show "$1:.changeset/ledger.yaml") || return 1
+  if grep -qEv '^(posthog-(php|laravel)@[0-9]+\.[0-9]+\.[0-9]+:|  dir: (""|packages/laravel)|  intents:|    - [A-Za-z0-9][A-Za-z0-9_-]*)$' <<< "$ledger"; then
+    unexpected "Unexpected ledger format at $1"
+  fi
+  sed -n 's/^    - //p' <<< "$ledger"
 }
 
 version() {
