@@ -69,6 +69,11 @@ jobs:
           php-version: '8.3'
           extensions: curl, mbstring, dom, xml, sqlite3, pdo_sqlite
           tools: composer
+      - name: Require a current committed example lock
+        working-directory: examples/laravel
+        run: |
+          test -f composer.lock
+          composer validate --strict --no-check-publish
       - name: Install the committed example lock
         working-directory: examples/laravel
         run: composer install --prefer-dist --no-progress --no-interaction --no-scripts --no-plugins
