@@ -4,9 +4,10 @@ PHPCS := ./vendor/bin/phpcs --standard=phpcs.xml --no-colors
 PHPCBF := ./vendor/bin/phpcbf --standard=phpcs.xml --no-colors
 # setup-php in CI sets memory_limit=-1; match it so local runs don't stop at a lower php.ini limit.
 PHPUNIT := php -d memory_limit=-1 ./vendor/bin/phpunit --bootstrap vendor/autoload.php --configuration phpunit.xml
-# CI passes the pull request or push range. Locally, compare the working tree with the
-# merge base so uncommitted changes are linted too.
-LINT_DIFF ?=
+# CI passes the pull request or push range as LINT_DIFF. Recipes read it from the environment
+# as "$$LINT_DIFF" so Make never expands it into shell source. Locally, lint the working
+# tree against the merge base with origin/main, including untracked files.
+export LINT_DIFF
 LARAVEL ?= 13
 
 .PHONY: install validate lint format test coverage test-laravel test-example
@@ -19,9 +20,14 @@ validate:
 
 lint: validate
 	$(PHPCS) --runtime-set ignore_non_auto_fixable_on_exit 1 lib test
-	set -euo pipefail; range='$(LINT_DIFF)'; \
-	if [ -z "$$range" ]; then range=$$(git merge-base origin/main HEAD) || exit 1; fi; \
-	git diff --name-only --diff-filter=ACM -z "$$range" -- ':(glob)lib/**/*.php' ':(glob)test/**/*.php' | xargs -0 -r $(PHPCS) --extensions=php
+	set -euo pipefail; paths=(':(glob)lib/**/*.php' ':(glob)test/**/*.php'); \
+	if [ -n "$${LINT_DIFF:-}" ]; then \
+		git diff --name-only --diff-filter=ACM -z "$$LINT_DIFF" -- "$${paths[@]}"; \
+	else \
+		base=$$(git merge-base origin/main HEAD) || exit 1; \
+		git diff --name-only --diff-filter=ACM -z "$$base" -- "$${paths[@]}"; \
+		git ls-files --others --exclude-standard -z -- "$${paths[@]}"; \
+	fi | xargs -0 -r $(PHPCS) --extensions=php
 
 format:
 	$(PHPCBF) --runtime-set ignore_non_auto_fixable_on_exit 1 lib test
