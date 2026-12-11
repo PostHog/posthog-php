@@ -9,6 +9,7 @@ on:
       - "**.php"
       - "sdk_compliance_adapter/**"
       - "bin/posthog"
+      - "Makefile"
       - "composer.json"
       - "composer.lock"
       - "phpcs.xml"
@@ -67,7 +68,7 @@ jobs:
           tools: composer
 
       - name: Install Dependencies
-        run: composer install --prefer-dist --no-progress
+        run: make install
 
       - name: Check public API snapshot
         run: composer api:check
@@ -107,15 +108,11 @@ jobs:
 
       - name: Install Dependencies
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
-        run: composer install --prefer-dist --no-progress
+        run: make install
 
       - name: Run PHPUnit Tests
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
-        run: ./vendor/bin/phpunit --bootstrap vendor/autoload.php --configuration phpunit.xml
-
-      - name: Run adapter fidelity and report checker tests
-        if: needs.detect-markdown-only.outputs.markdown_only != 'true'
-        run: python3 -m unittest discover -s sdk_compliance_adapter -v
+        run: make test
 
   coverage:
     runs-on: ubuntu-latest
@@ -134,10 +131,10 @@ jobs:
           tools: composer, phpunit
 
       - name: Install Dependencies
-        run: composer install --prefer-dist --no-progress
+        run: make install
 
       - name: Run PHPUnit Coverage
-        run: XDEBUG_MODE=coverage ./vendor/bin/phpunit --bootstrap vendor/autoload.php --configuration phpunit.xml --coverage-text
+        run: make coverage
 
   phpcs:
     needs: detect-markdown-only
@@ -160,15 +157,9 @@ jobs:
 
       - name: Install Dependencies
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
-        run: composer install --prefer-dist --no-progress
+        run: make install
 
-      - name: Check PHP formatting
-        if: needs.detect-markdown-only.outputs.markdown_only != 'true'
-        run: |
-          ./vendor/bin/phpcbf --standard=phpcs.xml --no-colors --runtime-set ignore_non_auto_fixable_on_exit 1
-          git diff --exit-code -- lib test
-
-      - name: Check changed core PHP files
+      - name: Lint PHP
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
         env:
           BASE_REF: ${{ github.base_ref }}
@@ -176,5 +167,4 @@ jobs:
         run: |
           range="${BEFORE_SHA:-HEAD^}...HEAD"
           if [ -n "$BASE_REF" ]; then range="origin/$BASE_REF...HEAD"; fi
-          git diff --name-only --diff-filter=ACM -z "$range" -- ':(glob)lib/**/*.php' ':(glob)test/**/*.php' |
-            xargs -0 -r ./vendor/bin/phpcs --standard=phpcs.xml --extensions=php
+          make lint LINT_DIFF="$range"

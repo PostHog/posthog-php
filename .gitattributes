@@ -4,5 +4,6 @@
 /test export-ignore
 /phpunit.xml export-ignore
 /phpcs.xml export-ignore
+/Makefile export-ignore
 /.github export-ignore
 /packages/laravel export-ignore
