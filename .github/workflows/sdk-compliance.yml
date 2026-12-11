@@ -26,7 +26,7 @@ jobs:
             dockerfile: sdk_compliance_adapter/Dockerfile.socket
           - consumer: fork_curl
             dockerfile: sdk_compliance_adapter/Dockerfile.fork_curl
-    uses: PostHog/posthog-sdk-test-harness/.github/workflows/test-sdk-action.yml@732ce7c12b394225d5770a66ad3947c9ff6bab87
+    uses: PostHog/posthog-sdk-test-harness/.github/workflows/test-sdk-action.yml@950feed3d67ae0df45e46ebaffedc05c8c1cd816
     with:
       adapter-dockerfile: ${{ matrix.dockerfile }}
       adapter-context: "."
