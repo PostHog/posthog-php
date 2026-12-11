@@ -8,6 +8,7 @@ on:
       - 'lib/**'
       - 'composer.json'
       - 'scripts/**'
+      - 'Makefile'
       - 'pnpm-workspace.yaml'
       - '.github/workflows/laravel*.yml'
       - '.github/workflows/release.yml'
@@ -19,6 +20,7 @@ on:
       - 'lib/**'
       - 'composer.json'
       - 'scripts/**'
+      - 'Makefile'
       - 'pnpm-workspace.yaml'
       - '.github/workflows/laravel*.yml'
       - '.github/workflows/release.yml'
@@ -56,4 +58,18 @@ jobs:
       - name: Test package and available example in isolation
         env:
           LARAVEL: ${{ matrix.laravel }}
-        run: bash scripts/test-laravel.sh "$LARAVEL"
+        run: make test-laravel LARAVEL="$LARAVEL"
+
+  locked-example:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2.40.0
+        with:
+          php-version: '8.3'
+          extensions: curl, mbstring, dom, xml, sqlite3, pdo_sqlite
+          tools: composer
+      - name: Install, audit and test the committed example lock
+        run: make test-example

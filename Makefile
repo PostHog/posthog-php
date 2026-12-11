@@ -1,31 +1,51 @@
-dependencies: vendor
+SHELL := /bin/bash
 
-vendor: composer.phar
-	@php ./composer.phar install
+PHPCS := ./vendor/bin/phpcs --standard=phpcs.xml --no-colors
+PHPCBF := ./vendor/bin/phpcbf --standard=phpcs.xml --no-colors
+# setup-php in CI sets memory_limit=-1; match it so local runs don't stop at a lower php.ini limit.
+PHPUNIT := php -d memory_limit=-1 ./vendor/bin/phpunit --bootstrap vendor/autoload.php --configuration phpunit.xml
+# CI passes the pull request or push range as LINT_DIFF. Recipes read it from the environment
+# as "$$LINT_DIFF" so Make never expands it into shell source. Locally, lint the working
+# tree against the merge base with origin/main, including untracked files.
+override LINT_DIFF := $(value LINT_DIFF)
+export LINT_DIFF
+LARAVEL ?= 13
 
-composer.phar:
-	@curl -sS https://getcomposer.org/installer | php
+.PHONY: install validate lint format test coverage test-laravel test-example
 
-docker:
-	@docker run -it --rm -v ${PWD}:/app -w /app chialab/php:7.4 bash
+install:
+	composer install --prefer-dist --no-progress
 
-test: lint
-	@vendor/bin/phpunit --colors test/
-	@php ./composer.phar validate
+validate:
+	composer validate --no-check-version --strict
 
-lint: dependencies
-	@if php -r 'exit(version_compare(PHP_VERSION, "5.5", ">=") ? 0 : 1);'; \
-	then \
-		php ./composer.phar require overtrue/phplint --dev; \
-		php ./composer.phar require squizlabs/php_codesniffer --dev; \
-		./vendor/bin/phplint; \
-		./vendor/bin/phpcs; \
+lint: validate
+	$(PHPCS) --runtime-set ignore_non_auto_fixable_on_exit 1 lib test
+	set -euo pipefail; paths=(':(glob)lib/**/*.php' ':(glob)test/**/*.php'); \
+	if [ -n "$${LINT_DIFF:-}" ]; then \
+		git diff --name-only --diff-filter=ACMR -z "$$LINT_DIFF" -- "$${paths[@]}"; \
 	else \
-		printf "Please update PHP version to 5.5 or above for code formatting."; \
-	fi
+		base=$$(git merge-base origin/main HEAD) || exit 1; \
+		git diff --name-only --diff-filter=ACMR -z "$$base" -- "$${paths[@]}"; \
+		git ls-files --others --exclude-standard -z -- "$${paths[@]}"; \
+	fi | xargs -0 -r $(PHPCS) --extensions=php
 
-clean:
-	rm -rf \
-		composer.phar \
-		vendor \
-		composer.lock
+format:
+	$(PHPCBF) --runtime-set ignore_non_auto_fixable_on_exit 1 lib test
+
+test:
+	$(PHPUNIT) --no-coverage
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s sdk_compliance_adapter -v
+
+coverage:
+	XDEBUG_MODE=coverage $(PHPUNIT) --coverage-text
+
+test-laravel:
+	bash scripts/test-laravel.sh $(LARAVEL)
+
+test-example:
+	test -f examples/laravel/composer.lock
+	composer validate --working-dir=examples/laravel --strict --no-check-publish
+	composer install --working-dir=examples/laravel --prefer-dist --no-progress --no-interaction --no-scripts --no-plugins
+	composer audit --working-dir=examples/laravel --locked --no-interaction
+	composer run --working-dir=examples/laravel test

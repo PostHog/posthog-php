@@ -28,3 +28,35 @@ updates:
     groups:
       github-actions:
         patterns: ["*"]
+  - package-ecosystem: "composer"
+    directories:
+      - "/packages/laravel"
+      - "/examples/laravel"
+    versioning-strategy: "increase-if-necessary"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      laravel-composer-dependencies:
+        patterns: ["*"]
+  - package-ecosystem: "docker"
+    directories:
+      - "/sdk_compliance_adapter"
+      - "/scripts/composer-image"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      compliance-images:
+        patterns: ["*"]
+  - package-ecosystem: "docker-compose"
+    directory: "/sdk_compliance_adapter"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      compliance-compose-images:
+        patterns: ["*"]
