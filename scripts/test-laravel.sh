@@ -49,8 +49,8 @@ for relative in ['packages/laravel', 'examples/laravel']:
             'options': {'symlink': False, 'versions': {'posthog/posthog-laravel': laravel_version}},
         })
     data['repositories'] = repositories
-    if relative.startswith('examples/') and sys.argv[2] == '13':
-        data.setdefault('config', {}).setdefault('platform', {})['php'] = '8.3.0'
+    if relative.startswith('examples/'):
+        data.setdefault('config', {}).setdefault('platform', {})['php'] = '8.3.0' if sys.argv[2] == '13' else '8.2.0'
     path.write_text(json.dumps(data, indent=2) + '\n')
     path.with_name('composer.lock').unlink(missing_ok=True)
 PY

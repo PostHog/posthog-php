@@ -12,7 +12,7 @@ This repo requires all commits to be signed. To configure commit signing, see th
 2. Install dependencies using the same command CI uses:
 
    ```bash
-   composer install --prefer-dist --no-progress
+   make install
    ```
 
 ## Running the example app
@@ -26,25 +26,23 @@ This repo requires all commits to be signed. To configure commit signing, see th
 
 ## CI-aligned checks
 
-Run the test command used in CI:
+CI runs these `make` targets, so the same command passes or fails locally and in CI:
 
 ```bash
-XDEBUG_MODE=coverage ./vendor/bin/phpunit --bootstrap vendor/autoload.php --configuration phpunit.xml --coverage-text
+make validate        # composer validate --strict on the SDK manifest
+make lint            # make validate, then PHP_CodeSniffer on lib and test plus files changed since origin/main
+make format          # fix what make lint reports as auto-fixable
+make test            # PHPUnit and the compliance adapter tests
+make coverage        # PHPUnit with text coverage (needs Xdebug)
+make test-laravel LARAVEL=13   # or LARAVEL=12
+make test-example    # install, audit and test the committed Laravel example lock
 ```
+
+CI runs PHPUnit on PHP 8.2 to 8.5. `phpunit.xml` fails on deprecations, so a newer local PHP can report failures that CI does not.
 
 The PHPUnit transport tests use a loopback HTTP server, not live PostHog endpoints. They require the cURL extension, the `curl` and `gzip` commands, and permission to start PHP subprocesses and listen on loopback ports. Distribution archive tests also require the `git` and `tar` commands.
 
-Run the adapter fidelity and report checker tests (Python standard library only):
-
-```bash
-python3 -m unittest discover -s sdk_compliance_adapter -v
-```
-
-After the Composer install above, run PHP_CodeSniffer with the Composer-installed tool and `phpcs.xml`, matching CI:
-
-```bash
-./vendor/bin/phpcs --standard=phpcs.xml --extensions=php lib test
-```
+The compliance adapter tests that `make test` runs use only the Python standard library.
 
 ## Laravel development
 
@@ -54,8 +52,8 @@ Its CI covers Laravel 12 on PHP 8.2–8.5 and Laravel 13 on PHP 8.3–8.5.
 From a committed checkout, run:
 
 ```bash
-bash scripts/test-laravel.sh 12
-bash scripts/test-laravel.sh 13
+make test-laravel LARAVEL=12
+make test-laravel LARAVEL=13
 ```
 
 The framework checks lint tracked package/example PHP files, then install and test in

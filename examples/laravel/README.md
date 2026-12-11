@@ -7,7 +7,7 @@ login deliberately has no password; never expose this application publicly.
 
 ## Run
 
-Requirements: PHP 8.2+ with Laravel's extensions (including DOM/XML, mbstring,
+Requirements: PHP 8.3+ (8.2+ with Laravel 12) with Laravel's extensions (including DOM/XML, mbstring,
 PDO SQLite) and cURL for live SDK transport; Composer 2. Dependency installation
 requires access to Composer's package repositories. No vendor files are committed.
 
@@ -22,11 +22,12 @@ php artisan serve
 ```
 
 Open <http://localhost:8000>. Migration creates the SQLite file automatically.
-The checked-in lock targets Laravel 12 / PHP 8.2. The Composer constraint also
-supports Laravel 13 (PHP 8.3+); to try it on a compatible interpreter:
+The checked-in lock targets Laravel 13 / PHP 8.3, and CI installs, audits and tests
+it as committed. The Composer constraint also supports Laravel 12 (PHP 8.2+); to
+try it on a compatible interpreter:
 
 ```sh
-composer config platform.php 8.3.0
+composer config platform.php 8.2.0
 composer update --with-all-dependencies
 composer test
 ```

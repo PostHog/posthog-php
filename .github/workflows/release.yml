@@ -402,12 +402,6 @@ jobs:
           echo "$EXPECTED_ARCHIVE  $RUNNER_TEMP/candidate/package.tar.gz" | sha256sum --check --strict
           echo "$EXPECTED_MANIFEST  $RUNNER_TEMP/candidate/candidate.json" | sha256sum --check --strict
           python3 scripts/release.py validate --candidate "$RUNNER_TEMP/candidate"
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2.40.0
-        if: steps.freshness.outputs.publish == 'true'
-        with:
-          php-version: '8.4'
-          extensions: curl, mbstring, dom, xml, sqlite3, pdo_sqlite
-          tools: composer
       - name: Wait for the exact published core and verify production dependencies
         if: steps.freshness.outputs.publish == 'true'
         env:
@@ -763,11 +757,6 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.releaser.outputs.token }}
         run: gh api --method DELETE /installation/token
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2.40.0
-        with:
-          php-version: '8.4'
-          extensions: curl, mbstring, dom, xml, sqlite3, pdo_sqlite
-          tools: composer
       - name: Wait for the exact published core and verify production dependencies
         env:
           CORE_VERSION: ${{ needs.resume-check.outputs.core-version }}
