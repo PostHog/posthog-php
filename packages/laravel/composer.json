@@ -61,6 +61,9 @@
   "minimum-stability": "dev",
   "prefer-stable": true,
   "config": {
+    "platform": {
+      "php": "8.2"
+    },
     "policy": {
       "cooldown": {
         "period": "7 days",
