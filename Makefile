@@ -7,6 +7,7 @@ PHPUNIT := php -d memory_limit=-1 ./vendor/bin/phpunit --bootstrap vendor/autolo
 # CI passes the pull request or push range as LINT_DIFF. Recipes read it from the environment
 # as "$$LINT_DIFF" so Make never expands it into shell source. Locally, lint the working
 # tree against the merge base with origin/main, including untracked files.
+override LINT_DIFF := $(value LINT_DIFF)
 export LINT_DIFF
 LARAVEL ?= 13
 
@@ -22,10 +23,10 @@ lint: validate
 	$(PHPCS) --runtime-set ignore_non_auto_fixable_on_exit 1 lib test
 	set -euo pipefail; paths=(':(glob)lib/**/*.php' ':(glob)test/**/*.php'); \
 	if [ -n "$${LINT_DIFF:-}" ]; then \
-		git diff --name-only --diff-filter=ACM -z "$$LINT_DIFF" -- "$${paths[@]}"; \
+		git diff --name-only --diff-filter=ACMR -z "$$LINT_DIFF" -- "$${paths[@]}"; \
 	else \
 		base=$$(git merge-base origin/main HEAD) || exit 1; \
-		git diff --name-only --diff-filter=ACM -z "$$base" -- "$${paths[@]}"; \
+		git diff --name-only --diff-filter=ACMR -z "$$base" -- "$${paths[@]}"; \
 		git ls-files --others --exclude-standard -z -- "$${paths[@]}"; \
 	fi | xargs -0 -r $(PHPCS) --extensions=php
 
