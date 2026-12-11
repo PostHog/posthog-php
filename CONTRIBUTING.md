@@ -29,7 +29,8 @@ This repo requires all commits to be signed. To configure commit signing, see th
 CI runs these `make` targets, so the same command passes or fails locally and in CI:
 
 ```bash
-make lint            # PHP_CodeSniffer on lib and test, plus files changed since origin/main
+make validate        # composer validate --strict on the SDK manifest
+make lint            # make validate, then PHP_CodeSniffer on lib and test plus files changed since origin/main
 make format          # fix what make lint reports as auto-fixable
 make test            # PHPUnit and the compliance adapter tests
 make coverage        # PHPUnit with text coverage (needs Xdebug)
