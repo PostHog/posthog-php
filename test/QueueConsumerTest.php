@@ -2,12 +2,16 @@
 
 namespace PostHog\Test;
 
+use Closure;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use PostHog\Consumer\ForkCurl;
 use PostHog\Consumer\LibCurl;
 use PostHog\Consumer\Socket;
+use PostHog\HttpClient;
+use PostHog\HttpResponse;
 use PostHog\QueueConsumer;
+use RuntimeException;
 use Symfony\Component\Clock\Clock;
 use Symfony\Component\Clock\MockClock;
 
@@ -329,6 +333,108 @@ class QueueConsumerTest extends TestCase
 
         $this->assertCount($expectedCalls, $httpClient->calls);
         $this->assertSame([$message], $this->queuedItems($consumer));
+    }
+
+    public static function errorHandlerReentryCases(): array
+    {
+        return [
+            'error handler captures' => ['capture'],
+            'error handler flushes' => ['flush'],
+        ];
+    }
+
+    #[DataProvider('errorHandlerReentryCases')]
+    public function testErrorHandlerDuringFailingFlushDoesNotStartNestedFlush(string $handlerCall): void
+    {
+        $consumer = null;
+        $nestedResult = null;
+        $reported = $this->message('error-reported');
+        $httpClient = $this->reentrantHttpClient(
+            static function () use (&$consumer, &$nestedResult, $handlerCall, $reported): void {
+                $nestedResult = 'capture' === $handlerCall ? $consumer->capture($reported) : $consumer->flush();
+            },
+            503
+        );
+        $consumer = new LibCurl('test-key', ['batch_size' => 1], $httpClient);
+        $message = $this->message('first');
+
+        $this->assertFalse($consumer->capture($message));
+
+        $this->assertSame('capture' === $handlerCall, $nestedResult);
+        $this->assertSame(1, $httpClient->attempts);
+        $this->assertSame(
+            'capture' === $handlerCall ? [$message, $reported] : [$message],
+            $this->queuedItems($consumer)
+        );
+    }
+
+    public function testEventsCapturedDuringSuccessfulFlushWaitForTheNextFlush(): void
+    {
+        $consumer = null;
+        $reported = $this->message('error-reported');
+        $httpClient = $this->reentrantHttpClient(
+            static function () use (&$consumer, $reported): void {
+                $consumer->capture($reported);
+            },
+            200
+        );
+        $consumer = new LibCurl('test-key', ['batch_size' => 1], $httpClient);
+
+        $this->assertTrue($consumer->capture($this->message('first')));
+
+        $this->assertSame(1, $httpClient->attempts);
+        $this->assertSame([$reported], $this->queuedItems($consumer));
+    }
+
+    public static function abandonedFlushCases(): array
+    {
+        return [
+            'exit during a send' => ['exit', ['first', 'first']],
+            'fatal error during a send' => ['fatal', ['first', 'first,$exception']],
+        ];
+    }
+
+    #[DataProvider('abandonedFlushCases')]
+    public function testFlushCutShortByExitOrFatalErrorDoesNotBlockTheShutdownFlush(
+        string $mode,
+        array $expectedBatches
+    ): void {
+        $output = [];
+        exec(
+            escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/fixtures/abandoned-flush.php') . ' '
+                . $mode . ' 2>/dev/null',
+            $output
+        );
+
+        $this->assertSame($expectedBatches, array_values(array_filter(
+            $output,
+            static fn (string $line): bool => str_starts_with($line, 'first')
+        )));
+    }
+
+    private function reentrantHttpClient(Closure $duringSend, int $status): HttpClient
+    {
+        return new class ($duringSend, $status) extends HttpClient {
+            public int $attempts = 0;
+
+            public function __construct(private Closure $duringSend, private int $status)
+            {
+            }
+
+            public function sendRequest(
+                string $path,
+                ?string $payload,
+                array $extraHeaders = [],
+                array $requestOptions = []
+            ): HttpResponse {
+                if (++$this->attempts > 20) {
+                    throw new RuntimeException('flush() kept sending events queued during the flush');
+                }
+                ($this->duringSend)();
+
+                return new HttpResponse(200 === $this->status ? '{"status":1}' : '{"status":0}', $this->status);
+            }
+        };
     }
 
     private function message(string $event): array
