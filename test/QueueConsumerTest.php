@@ -386,6 +386,32 @@ class QueueConsumerTest extends TestCase
         $this->assertSame([$reported], $this->queuedItems($consumer));
     }
 
+    public function testFlushSuspendedInAFiberStopsWhenAnotherFlushDrainsTheQueue(): void
+    {
+        $consumer = new class ([], ['batch_size' => 1]) extends QueueConsumerTestConsumer {
+            public function flushBatch($batch)
+            {
+                $result = parent::flushBatch($batch);
+                if (null !== \Fiber::getCurrent() && 1 === count($this->flushedBatches)) {
+                    \Fiber::suspend();
+                }
+
+                return $result;
+            }
+        };
+        (new \ReflectionProperty(QueueConsumer::class, 'queue'))
+            ->setValue($consumer, [$this->message('first'), $this->message('second')]);
+
+        $fiber = new \Fiber(static fn () => $consumer->flush());
+        $fiber->start();
+        $this->assertTrue($consumer->flush());
+        $fiber->resume();
+
+        $this->assertTrue($fiber->getReturn());
+        $this->assertSame([], $consumer->queuedItems());
+        $this->assertNotContains([], $consumer->flushedBatches);
+    }
+
     public static function abandonedFlushCases(): array
     {
         return [

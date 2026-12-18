@@ -155,7 +155,7 @@ abstract class QueueConsumer extends Consumer
             $remaining = count($this->queue);
             $success = true;
 
-            while ($remaining > 0 && $success) {
+            while ($remaining > 0 && $this->queue && $success) {
                 $batchSize = min($this->batch_size, $remaining);
                 $batch = array_slice($this->queue, 0, $batchSize);
                 $result = $this->flushBatch($batch);
@@ -228,7 +228,10 @@ abstract class QueueConsumer extends Consumer
             return false;
         }
 
-        foreach (array_slice(debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT), 2) as $frame) {
+        // PHP skips `finally` on exit() and fatal errors, so the flag can be stale.
+        // Trust it only while a flush() on this consumer is still on the stack.
+        $frames = debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS);
+        foreach (array_slice($frames, 2) as $frame) {
             if (($frame['object'] ?? null) === $this && $frame['function'] === 'flush') {
                 return true;
             }
