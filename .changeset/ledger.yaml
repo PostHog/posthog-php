@@ -255,3 +255,7 @@ posthog-php@4.33.0:
   intents:
     - email-batch-sends
     - scheduled-email-sends
+posthog-php@4.33.1:
+  dir: ""
+  intents:
+    - flush-reentrancy

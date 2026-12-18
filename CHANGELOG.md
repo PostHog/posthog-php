@@ -1,3 +1,9 @@
+## 4.33.1
+
+### Patch Changes
+
+- Fix `flush()` recursing until PHP runs out of memory when `error_handler` calls `capture()` or `flush()` while sends fail
+
 ## 4.33.0
 
 ### Minor Changes
