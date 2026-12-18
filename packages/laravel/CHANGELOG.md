@@ -1,5 +1,12 @@
 # posthog-laravel
 
+## 0.8.4
+
+### Patch Changes
+
+- Updated dependencies:
+  - posthog-php@4.33.2
+
 ## 0.8.3
 
 ### Patch Changes

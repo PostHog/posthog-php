@@ -1,3 +1,9 @@
+## 4.33.2
+
+### Patch Changes
+
+- Stop `flush()` sending empty batches when another flush drains the queue while it is suspended in a Fiber
+
 ## 4.33.1
 
 ### Patch Changes
