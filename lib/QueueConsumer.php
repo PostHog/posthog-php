@@ -36,6 +36,7 @@ abstract class QueueConsumer extends Consumer
     protected $flush_interval = 5.0;
     protected $flush_after = null;
     protected $retry_cooldown_until = null;
+    private $flushing = false;
     protected $maximum_backoff_duration = 10000;    // Set maximum waiting limit to 10s
     protected $host = "us.i.posthog.com";
     protected $compress_request = false;
@@ -145,24 +146,32 @@ abstract class QueueConsumer extends Consumer
      */
     public function flush()
     {
-        $count = count($this->queue);
-        $success = true;
+        if ($this->flushRunning()) {
+            return false;
+        }
 
-        while ($count > 0 && $success) {
-            $batchSize = min($this->batch_size, $count);
-            $batch = array_slice($this->queue, 0, $batchSize);
-            $result = $this->flushBatch($batch);
-            $success = true === $result;
+        $this->flushing = true;
+        try {
+            $remaining = count($this->queue);
+            $success = true;
 
-            $this->retry_cooldown_until = self::FLUSH_BATCH_RETRYABLE_FAILURE === $result
-                ? $this->now() + $this->maximum_backoff_duration / 1000
-                : null;
+            while ($remaining > 0 && $success) {
+                $batchSize = min($this->batch_size, $remaining);
+                $batch = array_slice($this->queue, 0, $batchSize);
+                $result = $this->flushBatch($batch);
+                $success = true === $result;
 
-            if ($success || self::FLUSH_BATCH_RETRYABLE_FAILURE !== $result) {
-                array_splice($this->queue, 0, $batchSize);
+                $this->retry_cooldown_until = self::FLUSH_BATCH_RETRYABLE_FAILURE === $result
+                    ? $this->now() + $this->maximum_backoff_duration / 1000
+                    : null;
+
+                if ($success || self::FLUSH_BATCH_RETRYABLE_FAILURE !== $result) {
+                    array_splice($this->queue, 0, $batchSize);
+                    $remaining -= $batchSize;
+                }
             }
-
-            $count = count($this->queue);
+        } finally {
+            $this->flushing = false;
         }
 
         $this->resetFlushTimer();
@@ -195,7 +204,7 @@ abstract class QueueConsumer extends Consumer
             $this->resetFlushTimer();
         }
 
-        if ($this->inRetryCooldown()) {
+        if ($this->flushRunning() || $this->inRetryCooldown()) {
             return true;
         }
 
@@ -211,6 +220,21 @@ abstract class QueueConsumer extends Consumer
         $this->flush_after = count($this->queue) > 0 && $this->flush_interval > 0
             ? $this->now() + $this->flush_interval
             : null;
+    }
+
+    private function flushRunning(): bool
+    {
+        if (!$this->flushing) {
+            return false;
+        }
+
+        foreach (array_slice(debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT), 2) as $frame) {
+            if (($frame['object'] ?? null) === $this && $frame['function'] === 'flush') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function flushIntervalElapsed(): bool
