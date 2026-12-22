@@ -11,7 +11,7 @@ services:
       - test-network
 
   test-harness:
-    image: ghcr.io/posthog/sdk-test-harness:1.43.1@sha256:b36eb4521bc51b25b51815d015b1200fee218e35eb490d4a7c0175050d89b76f
+    image: ghcr.io/posthog/sdk-test-harness:1.44.0@sha256:f9af6bda6c47cb4ca3e3871ac8b6d3d2536c5f9d2707eae1a90d44ccb4ea3cf0
     command: ["run", "--adapter-url", "http://sdk-adapter:8080", "--mock-url", "http://test-harness:8081"]
     networks:
       - test-network
