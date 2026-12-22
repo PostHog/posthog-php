@@ -39,7 +39,7 @@ final class TransportTest extends TestCase
         $decision = array_values(array_filter($events, fn ($event) => $event['event'] === 'demo_flag_decision'))[0];
         self::assertSame('demo-visitor', $decision['distinct_id']);
         self::assertSame('compact', $decision['properties']['$feature/demo-layout']);
-        self::assertSame(['demo-checkout', 'demo-layout'], $decision['properties']['$active_feature_flags']);
+        self::assertArrayNotHasKey('$active_feature_flags', $decision['properties']);
         self::assertCount(2, array_filter($events, fn ($event) => $event['event'] === '$feature_flag_called'));
         PostHog::shutdown();
     }

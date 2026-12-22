@@ -1178,7 +1178,7 @@ class PostHogTest extends TestCase
                     1 => array (
                         "path" => "/batch/",
                         "payload" => '{"batch":[{"event":"Module PHP Event","properties":{'
-                            . '"$feature\/true-flag":true,"$active_feature_flags":["true-flag"],'
+                            . '"$feature\/true-flag":true,'
                             . '"$lib":"posthog-php","$lib_version":"' . PostHog::VERSION . '",'
                             . '"$lib_consumer":"LibCurl","$is_server":true},'
                             . '"distinct_id":"john","groups":[],"timestamp":"2022-05-01T00:00:00+00:00"}],'
@@ -1247,7 +1247,7 @@ class PostHogTest extends TestCase
                     1 => array (
                         "path" => "/batch/",
                         "payload" => '{"batch":[{"event":"Module PHP Event","properties":{'
-                            . '"$feature\/true-flag":true,"$active_feature_flags":["true-flag"],'
+                            . '"$feature\/true-flag":true,'
                             . '"$lib":"posthog-php","$lib_version":"' . PostHog::VERSION . '",'
                             . '"$lib_consumer":"LibCurl","$is_server":true},'
                             . '"distinct_id":"john","groups":[],"timestamp":"2022-05-01T00:00:00+00:00"}],'
@@ -1310,7 +1310,7 @@ class PostHogTest extends TestCase
                     1 => array (
                         "path" => "/batch/",
                         "payload" => '{"batch":[{"event":"Module PHP Event","properties":{'
-                            . '"$feature\/true-flag":"random-override","$active_feature_flags":["true-flag"],'
+                            . '"$feature\/true-flag":"random-override",'
                             . '"$lib":"posthog-php","$lib_version":"' . PostHog::VERSION . '",'
                             . '"$lib_consumer":"LibCurl","$is_server":true},'
                             . '"distinct_id":"john","groups":[],"timestamp":"2022-05-01T00:00:00+00:00"}],'
@@ -1321,6 +1321,44 @@ class PostHogTest extends TestCase
                 )
             );
         });
+    }
+
+    #[IgnoreDeprecations]
+    public function testCaptureWithLocalSendFlagsKeepsCallerSuppliedActiveFeatureFlags(): void
+    {
+        $this->http_client = new MockedHttpClient(
+            host: "app.posthog.com",
+            flagEndpointResponse: MockedResponses::LOCAL_EVALUATION_MULTIPLE_REQUEST
+        );
+        $this->client = new Client(
+            self::FAKE_API_KEY,
+            [
+                "debug" => true,
+            ],
+            $this->http_client,
+            "test"
+        );
+        PostHog::init(null, null, $this->client);
+
+        $this->assertTrue(
+            PostHog::capture(
+                array (
+                    "distinctId" => "john",
+                    "event" => "Module PHP Event",
+                    "properties" => array (
+                        "\$active_feature_flags" => array("custom")
+                    ),
+                    "send_feature_flags" => true
+                )
+            )
+        );
+
+        PostHog::flush();
+
+        $payload = json_decode($this->http_client->calls[1]["payload"], true);
+        $properties = $payload["batch"][0]["properties"];
+        $this->assertTrue($properties['$feature/true-flag']);
+        $this->assertSame(array("custom"), $properties['$active_feature_flags']);
     }
 
     public function testIdentify(): void
