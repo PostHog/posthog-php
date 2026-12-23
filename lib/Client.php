@@ -3164,13 +3164,22 @@ class Client implements FeatureFlagEvaluationsHost
         return $msg;
     }
 
-    /** The groups as a `/flags` request carries them: a key that is an object, such as a UUID, becomes its JSON value. */
+    /**
+     * The groups as a `/flags` request carries them: a key that is an object, such as a UUID, becomes its JSON value.
+     * An object that can't be encoded stays as it is, and counts as no group key.
+     */
     private static function groupsAsSent(array $groups): array
     {
-        return array_map(
-            fn (mixed $key): mixed => is_object($key) ? json_decode((string) json_encode($key)) : $key,
-            $groups
-        );
+        return array_map(static function (mixed $key): mixed {
+            if (!$key instanceof \JsonSerializable && !$key instanceof \BackedEnum) {
+                return $key;
+            }
+            try {
+                return json_decode(json_encode($key, JSON_THROW_ON_ERROR), flags: JSON_THROW_ON_ERROR);
+            } catch (\Throwable) {
+                return $key;
+            }
+        }, $groups);
     }
 
     private function addLocalPersonAndGroupProperties(

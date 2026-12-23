@@ -10,6 +10,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use PostHog\FeatureFlag;
 use PostHog\Client;
+use PostHog\ConditionMatch;
 use PostHog\PostHog;
 use PostHog\Test\Assets\MockedResponses;
 use PostHog\InconclusiveMatchException;
@@ -396,6 +397,48 @@ class FeatureFlagLocalEvaluationTest extends TestCase
         };
         $exact["value"] = '{"a":2,"b":1}';
         self::assertTrue(FeatureFlag::matchProperty($exact, ["key" => $jsonSerializable]));
+    }
+
+    public function testMatchPropertyReadsAnObjectAsTheValueThatARequestSends(): void
+    {
+        $sentAs = fn(mixed $json) => new class ($json) implements \JsonSerializable {
+            public function __construct(private mixed $json)
+            {
+            }
+
+            public function jsonSerialize(): mixed
+            {
+                return $this->json;
+            }
+        };
+        $sentAsItself = new class implements \JsonSerializable {
+            public string $plan = "pro";
+
+            public function jsonSerialize(): static
+            {
+                return $this;
+            }
+        };
+        $date = new class ("2026-01-01") extends \DateTime implements \JsonSerializable {
+            public function jsonSerialize(): string
+            {
+                return "New Year's Day";
+            }
+        };
+
+        $cases = [
+            ["exact", "0190f3a2", $sentAs("0190f3a2")],
+            ["gte", 5, $sentAs(5)],
+            ["exact", "match", ConditionMatch::Match],
+            ["exact", '["match"]', [ConditionMatch::Match]],
+            ["exact", '{"plan":"pro"}', $sentAsItself],
+            // A date filter still reads a date object itself.
+            ["is_date_before", "2030-01-01", $date],
+        ];
+        foreach ($cases as [$operator, $filter, $property]) {
+            $prop = ["key" => "key", "value" => $filter, "operator" => $operator];
+            self::assertTrue(FeatureFlag::matchProperty($prop, ["key" => $property]), "{$operator} {$filter}");
+        }
     }
 
     #[DataProvider('presentPresenceOperatorValuesProvider')]

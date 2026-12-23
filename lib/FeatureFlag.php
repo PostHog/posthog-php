@@ -208,7 +208,11 @@ class FeatureFlag
             return false;
         }
 
-        $overrideValue = $propertyValues[$key];
+        if ($operator == "is_set") {
+            return true;
+        }
+
+        $overrideValue = FeatureFlag::jsonValue($propertyValues[$key]);
 
         if ($operator == "exact") {
             return FeatureFlag::computeExactMatch($value, $overrideValue, $propertyMatchingVersion);
@@ -216,10 +220,6 @@ class FeatureFlag
 
         if ($operator == "is_not") {
             return !FeatureFlag::computeExactMatch($value, $overrideValue, $propertyMatchingVersion);
-        }
-
-        if ($operator == "is_set") {
-            return array_key_exists($key, $propertyValues);
         }
 
         if ($operator == "icontains") {
@@ -306,7 +306,10 @@ class FeatureFlag
         if (in_array($operator, ["is_date_before", "is_date_after"])) {
             $parsedDate = FeatureFlag::parseDateFilter($value);
 
-            $overrideDate = FeatureFlag::convertToDateTime($overrideValue, UnresolvedFlagReason::MISSING_CONTEXT);
+            $overrideDate = FeatureFlag::convertToDateTime(
+                $propertyValues[$key],
+                UnresolvedFlagReason::MISSING_CONTEXT
+            );
             if ($operator == 'is_date_before') {
                 return $overrideDate < $parsedDate;
             } else {
@@ -1087,6 +1090,17 @@ class FeatureFlag
         return mb_convert_case($value, $mode, "UTF-8");
     }
 
+    /** The value that a request sends for an object such as a UUID, or for a backed enum. */
+    private static function jsonValue($value)
+    {
+        if ($value instanceof \JsonSerializable) {
+            $replacement = $value->jsonSerialize();
+            // As in json_encode, an object that returns itself stands for its public properties.
+            return $replacement === $value ? $value : FeatureFlag::jsonValue($replacement);
+        }
+        return $value instanceof \BackedEnum ? $value->value : $value;
+    }
+
     private static function valueToString($value)
     {
         if (is_string($value)) {
@@ -1114,6 +1128,7 @@ class FeatureFlag
             | JSON_UNESCAPED_UNICODE
             | JSON_THROW_ON_ERROR;
 
+        $value = FeatureFlag::jsonValue($value);
         if (is_string($value)) {
             return json_encode($value, $jsonFlags);
         }
@@ -1128,9 +1143,6 @@ class FeatureFlag
         }
         if (is_int($value)) {
             return strval($value);
-        }
-        if ($value instanceof \JsonSerializable) {
-            return FeatureFlag::jsonValueToString($value->jsonSerialize());
         }
         if (is_object($value)) {
             $value = get_object_vars($value);
