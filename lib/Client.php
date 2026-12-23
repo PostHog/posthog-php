@@ -1124,6 +1124,7 @@ class Client implements FeatureFlagEvaluationsHost
             return null;
         }
 
+        $groups = self::groupsAsSent($groups);
         [$personProperties, $groupProperties] = $this->addLocalPersonAndGroupProperties(
             $groups,
             $personProperties,
@@ -1472,6 +1473,7 @@ class Client implements FeatureFlagEvaluationsHost
             return [];
         }
 
+        $groups = self::groupsAsSent($groups);
         [$personProperties, $groupProperties] = $this->addLocalPersonAndGroupProperties(
             $groups,
             $personProperties,
@@ -1618,6 +1620,7 @@ class Client implements FeatureFlagEvaluationsHost
             );
         }
 
+        $groups = self::groupsAsSent($groups);
         [$personProperties, $groupProperties] = $this->addLocalPersonAndGroupProperties(
             $groups,
             $personProperties,
@@ -3159,6 +3162,15 @@ class Client implements FeatureFlagEvaluationsHost
         $msg["timestamp"] = $this->formatTime($msg["timestamp"]);
 
         return $msg;
+    }
+
+    /** The groups as a `/flags` request carries them: a key that is an object, such as a UUID, becomes its JSON value. */
+    private static function groupsAsSent(array $groups): array
+    {
+        return array_map(
+            fn (mixed $key): mixed => is_object($key) ? json_decode((string) json_encode($key)) : $key,
+            $groups
+        );
     }
 
     private function addLocalPersonAndGroupProperties(

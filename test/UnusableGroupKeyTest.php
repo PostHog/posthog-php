@@ -262,6 +262,31 @@ class UnusableGroupKeyTest extends TestCase
         $this->assertSame(0, $this->remoteRequestCount());
     }
 
+    #[IgnoreDeprecations]
+    public function testGroupKeyObjectIsReadLocallyAsTheTextItIsSentAs(): void
+    {
+        $uuid = new class implements \JsonSerializable {
+            public function jsonSerialize(): string
+            {
+                return '0190f3a2-5c7e-7c1a-9b1e-2f4d6a8c0e11';
+            }
+        };
+        $keyFilter = [
+            'key' => '$group_key', 'type' => 'group', 'group_type_index' => 0, 'operator' => 'exact',
+            'value' => '0190f3a2-5c7e-7c1a-9b1e-2f4d6a8c0e11',
+        ];
+        $this->makeClient([self::orgFlag(properties: [$keyFilter]), self::personChildOf('org-flag')]);
+        $groups = ['organization' => $uuid];
+        $expected = ['org-flag' => true, 'person-child' => true];
+
+        $evaluations = $this->client->evaluateFlags('user-1', groups: $groups);
+        $this->assertTrue($evaluations->getFlag('org-flag'));
+        $this->assertTrue($evaluations->getFlag('person-child'));
+        $this->assertTrue($this->client->getFeatureFlag('org-flag', 'user-1', $groups));
+        $this->assertSame($expected, $this->client->getAllFlags('user-1', $groups));
+        $this->assertSame(0, $this->remoteRequestCount());
+    }
+
     public static function usableGroupKeys(): array
     {
         return [
