@@ -263,3 +263,7 @@ posthog-php@4.33.2:
   dir: ""
   intents:
     - flush-drained-queue
+posthog-php@4.33.3:
+  dir: ""
+  intents:
+    - uuid-object-group-keys
