@@ -94,7 +94,7 @@ final class DashboardTest extends TestCase
             && $result['unresolved'] === ['needs-plan' => UnresolvedFlagReason::MISSING_CONTEXT]);
         $fake->assertCaptured('demo_flag_decision', fn ($event) =>
             $event['flags']->getEventProperties()['$feature/demo-layout'] === 'compact'
-            && $event['flags']->getEventProperties()['$active_feature_flags'] === ['demo-checkout', 'demo-layout']);
+            && !array_key_exists('$active_feature_flags', $event['flags']->getEventProperties()));
     }
 
     public function testPennantFormReadsBooleanAndVariantWithoutMutatingRemoteFlags(): void

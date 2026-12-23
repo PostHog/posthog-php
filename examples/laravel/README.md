@@ -113,7 +113,7 @@ Create `demo-checkout` (boolean) and `demo-layout` (multivariate, optionally wit
 JSON payload) in your development project. Flag evaluation is explicit: dashboard
 GET and ordinary capture do not evaluate flags. Value reads emit deduplicated core
 exposure events; payload reads are silent. Snapshot attachment adds
-`$feature/<key>` and `$active_feature_flags` without reevaluating. Missing or
+`$feature/<key>` without reevaluating. Missing or
 disabled keys are distinct from local unresolved reasons.
 
 For local evaluation set the **server-only** `POSTHOG_SECRET_KEY` and optionally
