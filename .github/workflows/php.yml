@@ -54,6 +54,10 @@ jobs:
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
         run: make validate
 
+      - name: Test release scripts
+        if: needs.detect-markdown-only.outputs.markdown_only != 'true'
+        run: node --test scripts/release-state.test.cjs
+
   public-api:
     needs: detect-markdown-only
     if: needs.detect-markdown-only.outputs.markdown_only != 'true'

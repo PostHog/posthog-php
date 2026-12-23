@@ -1,0 +1,18 @@
+[
+  {
+    "name": "posthog-php",
+    "versionFile": "package.json",
+    "versionPattern": "\"version\": \"([^\"]+)\"",
+    "tagPrefix": "",
+    "changelog": "CHANGELOG.md",
+    "recovery": "Once its version bump is on main, finish it by running Release with resume_run_id set to the failed run, then re-run this one."
+  },
+  {
+    "name": "posthog-laravel",
+    "versionFile": "packages/laravel/package.json",
+    "versionPattern": "\"version\": \"([^\"]+)\"",
+    "tagPrefix": "posthog-laravel-v",
+    "changelog": "packages/laravel/CHANGELOG.md",
+    "recovery": "Once its version bump is on main, finish it by running Release with resume_run_id set to the failed run, then re-run this one."
+  }
+]
