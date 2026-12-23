@@ -978,6 +978,32 @@ class FeatureFlagEvaluationsTest extends TestCase
         $this->assertSame(['custom'], $properties['$active_feature_flags']);
     }
 
+    public function testGetEventPropertiesReturnsOnlyFeatureProperties(): void
+    {
+        $host = new FakeFlagEvaluationsHost();
+        $empty = new FeatureFlagEvaluations('user-1', [], [], $host);
+        $this->assertSame([], $empty->getEventProperties());
+
+        $populated = new FeatureFlagEvaluations(
+            'user-1',
+            [
+                'checkout' => $this->makeRecord('checkout', true, 'blue', ['cta' => 'Try now']),
+                'legacy-ui' => $this->makeRecord('legacy-ui', true, ''),
+                'disabled-flag' => $this->makeRecord('disabled-flag', false),
+            ],
+            [],
+            $host,
+        );
+        $this->assertSame(
+            [
+                '$feature/checkout' => 'blue',
+                '$feature/legacy-ui' => '',
+                '$feature/disabled-flag' => false,
+            ],
+            $populated->getEventProperties(),
+        );
+    }
+
     public function testFlagsArgumentNotSerializedIntoEventPayload(): void
     {
         $this->makeClient();

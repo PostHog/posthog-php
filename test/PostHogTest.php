@@ -1361,6 +1361,34 @@ class PostHogTest extends TestCase
         $this->assertSame(array("custom"), $properties['$active_feature_flags']);
     }
 
+    #[IgnoreDeprecations]
+    public function testCaptureWithRemoteSendFlagsOmitsActiveFeatureFlags(): void
+    {
+        $this->http_client = new MockedHttpClient(
+            host: "app.posthog.com",
+            flagsEndpointResponse: MockedResponses::FLAGS_V2_RESPONSE
+        );
+        $this->client = new Client(self::FAKE_API_KEY, ["debug" => true], $this->http_client);
+        PostHog::init(null, null, $this->client);
+
+        $this->assertTrue(
+            PostHog::capture(
+                array (
+                    "distinctId" => "john",
+                    "event" => "Module PHP Event",
+                    "send_feature_flags" => true
+                )
+            )
+        );
+        PostHog::flush();
+
+        $this->assertStringStartsWith('/flags/?', $this->http_client->calls[0]["path"]);
+        $payload = json_decode($this->http_client->calls[1]["payload"], true);
+        $properties = $payload["batch"][0]["properties"];
+        $this->assertTrue($properties['$feature/simpleFlag']);
+        $this->assertArrayNotHasKey('$active_feature_flags', $properties);
+    }
+
     public function testIdentify(): void
     {
         self::assertTrue(
