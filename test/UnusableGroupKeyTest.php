@@ -10,6 +10,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\IgnoreDeprecations;
 use PHPUnit\Framework\TestCase;
 use PostHog\Client;
+use PostHog\ConditionMatch;
 use PostHog\FeatureFlag;
 use PostHog\InconclusiveMatchException;
 use PostHog\PostHog;
@@ -260,6 +261,61 @@ class UnusableGroupKeyTest extends TestCase
             'send_feature_flags' => true,
         ]));
         $this->assertSame(0, $this->remoteRequestCount());
+    }
+
+    public static function groupKeyObjects(): array
+    {
+        return [
+            'UUID' => [self::sentAs('0190f3a2-5c7e-7c1a-9b1e-2f4d6a8c0e11'), '0190f3a2-5c7e-7c1a-9b1e-2f4d6a8c0e11'],
+            'backed enum' => [ConditionMatch::Match, ConditionMatch::Match->value],
+        ];
+    }
+
+    #[DataProvider('groupKeyObjects')]
+    #[IgnoreDeprecations]
+    public function testGroupKeyObjectIsReadLocallyAsTheTextItIsSentAs(object $groupKey, string $text): void
+    {
+        $keyFilter = [
+            'key' => '$group_key', 'type' => 'group', 'group_type_index' => 0, 'operator' => 'exact', 'value' => $text,
+        ];
+        $this->makeClient([self::orgFlag(properties: [$keyFilter]), self::personChildOf('org-flag')]);
+        $groups = ['organization' => $groupKey];
+        $expected = ['org-flag' => true, 'person-child' => true];
+
+        $evaluations = $this->client->evaluateFlags('user-1', groups: $groups);
+        $this->assertTrue($evaluations->getFlag('org-flag'));
+        $this->assertTrue($evaluations->getFlag('person-child'));
+        $this->assertTrue($this->client->getFeatureFlag('org-flag', 'user-1', $groups));
+        $this->assertSame($expected, $this->client->getAllFlags('user-1', $groups));
+        $this->assertSame(0, $this->remoteRequestCount());
+    }
+
+    #[IgnoreDeprecations]
+    public function testGroupKeyObjectThatThrowsStillCountsAsNoGroupKey(): void
+    {
+        $this->makeClient([self::orgFlag()]);
+        $groups = ['organization' => self::sentAs(new \RuntimeException('no value'))];
+
+        $this->assertSame(['org-flag' => false], $this->client->getAllFlags('user-1', $groups));
+        $this->assertFalse(
+            $this->client->getFeatureFlag('org-flag', 'user-1', $groups, sendFeatureFlagEvents: false)
+        );
+        $this->assertSame(0, $this->remoteRequestCount());
+    }
+
+    /** An object that JSON encodes as the value, or that throws it. */
+    private static function sentAs(mixed $value): \JsonSerializable
+    {
+        return new class ($value) implements \JsonSerializable {
+            public function __construct(private mixed $value)
+            {
+            }
+
+            public function jsonSerialize(): mixed
+            {
+                return $this->value instanceof \Throwable ? throw $this->value : $this->value;
+            }
+        };
     }
 
     public static function usableGroupKeys(): array

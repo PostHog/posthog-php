@@ -1124,6 +1124,7 @@ class Client implements FeatureFlagEvaluationsHost
             return null;
         }
 
+        $groups = self::groupsAsSent($groups);
         [$personProperties, $groupProperties] = $this->addLocalPersonAndGroupProperties(
             $groups,
             $personProperties,
@@ -1472,6 +1473,7 @@ class Client implements FeatureFlagEvaluationsHost
             return [];
         }
 
+        $groups = self::groupsAsSent($groups);
         [$personProperties, $groupProperties] = $this->addLocalPersonAndGroupProperties(
             $groups,
             $personProperties,
@@ -1618,6 +1620,7 @@ class Client implements FeatureFlagEvaluationsHost
             );
         }
 
+        $groups = self::groupsAsSent($groups);
         [$personProperties, $groupProperties] = $this->addLocalPersonAndGroupProperties(
             $groups,
             $personProperties,
@@ -3159,6 +3162,24 @@ class Client implements FeatureFlagEvaluationsHost
         $msg["timestamp"] = $this->formatTime($msg["timestamp"]);
 
         return $msg;
+    }
+
+    /**
+     * The groups as a `/flags` request carries them: a key that is an object, such as a UUID, becomes its JSON value.
+     * An object that can't be encoded stays as it is, and counts as no group key.
+     */
+    private static function groupsAsSent(array $groups): array
+    {
+        return array_map(static function (mixed $key): mixed {
+            if (!$key instanceof \JsonSerializable && !$key instanceof \BackedEnum) {
+                return $key;
+            }
+            try {
+                return json_decode(json_encode($key, JSON_THROW_ON_ERROR), flags: JSON_THROW_ON_ERROR);
+            } catch (\Throwable) {
+                return $key;
+            }
+        }, $groups);
     }
 
     private function addLocalPersonAndGroupProperties(
