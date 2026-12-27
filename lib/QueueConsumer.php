@@ -37,6 +37,7 @@ abstract class QueueConsumer extends Consumer
     protected $flush_after = null;
     protected $retry_cooldown_until = null;
     private $flushing = false;
+    private $payload_too_large = false;
     protected $maximum_backoff_duration = 10000;    // Set maximum waiting limit to 10s
     protected $host = "us.i.posthog.com";
     protected $compress_request = false;
@@ -142,6 +143,9 @@ abstract class QueueConsumer extends Consumer
     /**
      * Flushes our queue of messages by batching them to the server.
      *
+     * A batch over the payload size limit is halved until it fits. An event that is over the limit
+     * on its own is reported and dropped, and the events after it are still sent.
+     *
      * @return bool True when all queued batches were sent successfully.
      */
     public function flush()
@@ -154,12 +158,23 @@ abstract class QueueConsumer extends Consumer
         try {
             $remaining = count($this->queue);
             $success = true;
+            $droppedEvent = false;
+            $batchLimit = $this->batch_size;
 
             while ($remaining > 0 && $this->queue && $success) {
-                $batchSize = min($this->batch_size, $remaining);
+                $batchSize = min($batchLimit, $remaining);
                 $batch = array_slice($this->queue, 0, $batchSize);
+                $this->payload_too_large = false;
                 $result = $this->flushBatch($batch);
-                $success = true === $result;
+                $tooLarge = $this->payload_too_large && self::FLUSH_BATCH_NON_RETRYABLE_FAILURE === $result;
+
+                if ($tooLarge && count($batch) > 1) {
+                    $batchLimit = intdiv(count($batch), 2);
+                    continue;
+                }
+
+                $batchLimit = $this->batch_size;
+                $success = true === $result || $tooLarge;
 
                 $this->retry_cooldown_until = self::FLUSH_BATCH_RETRYABLE_FAILURE === $result
                     ? $this->now() + $this->maximum_backoff_duration / 1000
@@ -169,6 +184,11 @@ abstract class QueueConsumer extends Consumer
                     array_splice($this->queue, 0, $batchSize);
                     $remaining -= $batchSize;
                 }
+
+                if ($tooLarge) {
+                    $droppedEvent = true;
+                    $this->handleError(0, "Dropped an event larger than " . self::MAX_BATCH_PAYLOAD_SIZE_HUMAN);
+                }
             }
         } finally {
             $this->flushing = false;
@@ -176,7 +196,7 @@ abstract class QueueConsumer extends Consumer
 
         $this->resetFlushTimer();
 
-        return $success;
+        return $success && !$droppedEvent;
     }
 
     /**
@@ -295,6 +315,8 @@ abstract class QueueConsumer extends Consumer
         if (strlen($payload) < self::MAX_BATCH_PAYLOAD_SIZE) {
             return false;
         }
+
+        $this->payload_too_large = true;
 
         if ($this->debug()) {
             $msg = "Message size is larger than " . self::MAX_BATCH_PAYLOAD_SIZE_HUMAN;

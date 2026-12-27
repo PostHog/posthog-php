@@ -124,6 +124,57 @@ class QueueConsumerTest extends TestCase
         $this->assertFalse($networkAttempted);
     }
 
+    public function testBatchOverTheSizeLimitIsSentInSmallerBatches(): void
+    {
+        $httpClient = new MockedHttpClient('app.posthog.com');
+        $consumer = $this->consumerWithOversizedBatch($httpClient);
+
+        $this->assertTrue($consumer->flush());
+
+        $this->assertSame([['a', 'b'], ['c', 'd']], $this->sentBatches($httpClient));
+        $this->assertSame([], $this->queuedItems($consumer));
+    }
+
+    public function testEventOverTheSizeLimitIsReportedAndDroppedWithoutTheRestOfItsBatch(): void
+    {
+        $errors = [];
+        $httpClient = new MockedHttpClient('app.posthog.com');
+        $consumer = new LibCurl(
+            'test-key',
+            [
+                'error_handler' => static function ($code, $message) use (&$errors): void {
+                    $errors[] = [$code, $message];
+                },
+            ],
+            $httpClient
+        );
+        foreach (['a', 'b', 'c', 'huge', 'd', 'e', 'f', 'g'] as $event) {
+            $data = str_repeat('x', 'huge' === $event ? 1024 * 1024 : 1);
+            $consumer->enqueue(['properties' => ['data' => $data]] + $this->message($event));
+        }
+
+        $this->assertFalse($consumer->flush());
+
+        $this->assertSame(['a', 'b', 'c', 'd', 'e', 'f', 'g'], array_merge(...$this->sentBatches($httpClient)));
+        $this->assertSame([], $this->queuedItems($consumer));
+        $this->assertSame([[0, 'Dropped an event larger than 1024KB']], $errors);
+    }
+
+    public function testRetryableFailureOfASmallerBatchKeepsEveryEventQueued(): void
+    {
+        $httpClient = new MockedHttpClient(
+            'app.posthog.com',
+            batchEndpointResponse: '{"status":0}',
+            batchEndpointResponseCode: 503
+        );
+        $consumer = $this->consumerWithOversizedBatch($httpClient);
+
+        $this->assertFalse($consumer->flush());
+
+        $this->assertSame([['a', 'b']], $this->sentBatches($httpClient));
+        $this->assertSame(['a', 'b', 'c', 'd'], array_column($this->queuedItems($consumer), 'event'));
+    }
+
     public function testRetryableFlushFailureKeepsBatchQueued(): void
     {
         $first = $this->message('first');
@@ -461,6 +512,24 @@ class QueueConsumerTest extends TestCase
                 return new HttpResponse(200 === $this->status ? '{"status":1}' : '{"status":0}', $this->status);
             }
         };
+    }
+
+    private function consumerWithOversizedBatch(HttpClient $httpClient): LibCurl
+    {
+        $consumer = new LibCurl('test-key', [], $httpClient);
+        foreach (['a', 'b', 'c', 'd'] as $event) {
+            $consumer->enqueue(['properties' => ['data' => str_repeat('x', 400_000)]] + $this->message($event));
+        }
+
+        return $consumer;
+    }
+
+    private function sentBatches(MockedHttpClient $httpClient): array
+    {
+        return array_map(
+            static fn (array $call): array => array_column(json_decode($call['payload'], true)['batch'], 'event'),
+            $httpClient->calls ?? []
+        );
     }
 
     private function message(string $event): array
