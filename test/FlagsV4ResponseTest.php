@@ -223,11 +223,32 @@ class FlagsV4ResponseTest extends TestCase
         $this->assertFalse($response->withoutTypedValues);
     }
 
-    public function testAValueOutsideTheNumberRangeIsUnreadable(): void
+    public function testAValueWithANumberOutOfRangeFailsOnlyThatRecord(): void
     {
-        $record = FlagsResponse::fromJson('{"flags":{"flag":{"value":1e999}}}')->records['flag'];
+        $json = '{"flags":{"number":{"value":1e999},"object":{"value":{"a":1e999}},"good":{"value":true}}}';
 
-        $this->assertSame('value', $record->unreadableField);
+        $this->assertSame(
+            ['number' => false, 'object' => false, 'good' => true],
+            $this->clientForJson($json)->fetchFeatureVariants('user')
+        );
+    }
+
+    public function testAnUnreadableRecordDoesNotReplaceALocallyEvaluatedValue(): void
+    {
+        $rollout = ['groups' => [['properties' => [], 'rollout_percentage' => 100]]];
+        $bad = $this->typedRecord(['value' => true]);
+        $bad['metadata']['rule_id'] = 5;
+        $http = new MockedHttpClient(
+            'app.posthog.com',
+            flagEndpointResponse: ['flags' => [
+                ['key' => 'local', 'active' => true, 'filters' => $rollout],
+                ['key' => 'remote', 'active' => true, 'ensure_experience_continuity' => true, 'filters' => $rollout],
+            ]],
+            flagsEndpointResponse: ['flags' => ['local' => $bad, 'remote' => ['value' => true], 'other' => $bad]]
+        );
+        $client = new Client('key', [], $http, 'secret');
+
+        $this->assertSame(['local' => true, 'remote' => true, 'other' => false], $client->getAllFlags('user'));
     }
 
     public function testRuleContextOfAnOlderRecordIsIgnored(): void

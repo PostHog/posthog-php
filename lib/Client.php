@@ -1525,7 +1525,7 @@ class Client implements FeatureFlagEvaluationsHost
 
         if ($fallbackToFlags && !$onlyEvaluateLocally) {
             try {
-                $featureFlags = $this->fetchFlagsResponse(
+                $flagsResponse = $this->fetchFlagsResponse(
                     $distinctId,
                     $groups,
                     $personProperties,
@@ -1533,8 +1533,14 @@ class Client implements FeatureFlagEvaluationsHost
                     $personPropertyKeysKnownAbsent,
                     $groupPropertyKeysKnownAbsent,
                     $deviceId
-                )['featureFlags'] ?? [];
-                $response = array_merge($response, $featureFlags);
+                );
+                foreach ($flagsResponse->body['featureFlags'] ?? [] as $key => $value) {
+                    $unreadable = ($flagsResponse->records[$key] ?? null)?->unreadableField !== null;
+                    // A record that could not be read does not replace a locally evaluated value.
+                    if (!$unreadable || !array_key_exists($key, $response)) {
+                        $response[$key] = $value;
+                    }
+                }
             } catch (Exception $e) {
                 error_log("[PostHog][Client] Unable to get feature variants:" . $e->getMessage());
             }
@@ -1993,7 +1999,7 @@ class Client implements FeatureFlagEvaluationsHost
             $personPropertyKeysKnownAbsent,
             $groupPropertyKeysKnownAbsent
         );
-        return $response['featureFlags'] ?? [];
+        return $response->body['featureFlags'] ?? [];
     }
 
     /**
@@ -2004,7 +2010,6 @@ class Client implements FeatureFlagEvaluationsHost
      * @param list<string>|null $personPropertyKeysKnownAbsent
      * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent
      * @param string|null $deviceId Sent as the top-level device_id when non-empty.
-     * @return array<string, mixed> Feature flags response.
      */
     private function fetchFlagsResponse(
         string $distinctId,
@@ -2014,7 +2019,7 @@ class Client implements FeatureFlagEvaluationsHost
         ?array $personPropertyKeysKnownAbsent = null,
         ?array $groupPropertyKeysKnownAbsent = null,
         ?string $deviceId = null
-    ): array {
+    ): FlagsResponse {
         try {
             return $this->requestFlags(
                 $distinctId,
@@ -2026,10 +2031,10 @@ class Client implements FeatureFlagEvaluationsHost
                 $personPropertyKeysKnownAbsent,
                 $groupPropertyKeysKnownAbsent,
                 $deviceId
-            )->body;
+            );
         } catch (HttpException $e) {
             error_log('[PostHog][Client] Unable to fetch feature flags: ' . $e->getMessage());
-            return $this->emptyFlagsResponse();
+            return new FlagsResponse($this->emptyFlagsResponse());
         }
     }
 

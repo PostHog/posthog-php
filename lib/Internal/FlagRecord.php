@@ -165,8 +165,12 @@ final class FlagRecord
                 // A number or object is its own payload; one sent with it is ignored.
                 $payload = json_encode(
                     $value,
-                    JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+                    JSON_PRESERVE_ZERO_FRACTION | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
                 );
+                if ($payload === false) {
+                    // A number such as 1e999 decodes to INF, which has no JSON encoding.
+                    throw new UnreadableFieldException('value');
+                }
             }
             // Checked like every known field, but not kept.
             self::int($metadata, 'experiment_id', 'metadata.');
@@ -201,8 +205,7 @@ final class FlagRecord
 
     private static function value(mixed $value): bool|string|int|float|stdClass|null
     {
-        // An out-of-range number such as 1e999 decodes to INF, which has no JSON encoding.
-        if (is_array($value) || (is_float($value) && !is_finite($value))) {
+        if (is_array($value)) {
             throw new UnreadableFieldException('value');
         }
 
