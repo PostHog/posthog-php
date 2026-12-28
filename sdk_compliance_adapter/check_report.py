@@ -12,9 +12,9 @@ INVENTORY = Path(__file__).with_name("expected_inventory.json")
 
 def load_inventory():
     inventory = json.loads(INVENTORY.read_text())
-    if set(inventory) != {"capture", "feature_flags"}:
-        raise ValueError("Expected capture and feature_flags inventories")
-    for suite, count in (("capture", 30), ("feature_flags", 17)):
+    if set(inventory) != {"capture", "feature_flags", "feature_flags_v4"}:
+        raise ValueError("Expected capture, feature_flags and feature_flags_v4 inventories")
+    for suite, count in (("capture", 30), ("feature_flags", 17), ("feature_flags_v4", 150)):
         ids = inventory[suite]
         if len(ids) != count or len(set(ids)) != count:
             raise ValueError(f"Expected {count} unique {suite} IDs")

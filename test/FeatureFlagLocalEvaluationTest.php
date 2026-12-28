@@ -67,15 +67,25 @@ class FeatureFlagLocalEvaluationTest extends TestCase
 
     public function checkEmptyErrorLogs(): void
     {
+        $messages = $this->errorLogsExceptUntypedFlags();
+        $this->assertTrue(empty($messages), "Error logs are not empty: " . implode("\n", $messages));
+    }
+
+    /** The mocked /flags responses have no typed values, which a debug client logs. */
+    private function errorLogsExceptUntypedFlags(): array
+    {
         global $errorMessages;
-        $this->assertTrue(empty($errorMessages), "Error logs are not empty: " . implode("\n", $errorMessages));
+        return array_values(array_filter(
+            $errorMessages,
+            fn (string $message): bool => !str_contains($message, 'has no typed flag values')
+        ));
     }
 
     private function checkOnlyUnsupportedDefinitionWarning(string $flagKey): void
     {
-        global $errorMessages;
-        $this->assertCount(1, $errorMessages, "Error logs: " . implode("\n", $errorMessages));
-        $this->assertStringContainsString("(reason: unsupported_definition): {$flagKey}.", $errorMessages[0]);
+        $messages = $this->errorLogsExceptUntypedFlags();
+        $this->assertCount(1, $messages, "Error logs: " . implode("\n", $messages));
+        $this->assertStringContainsString("(reason: unsupported_definition): {$flagKey}.", $messages[0]);
     }
 
     private function assertHttpCallsEqual(array $expectedCalls): void
@@ -2064,7 +2074,7 @@ class FeatureFlagLocalEvaluationTest extends TestCase
         $this->assertNull(PostHog::getFeatureFlag('unknown-flag???', 'some-distinct'));
         $this->assertFalse(PostHog::getFeatureFlag('false-flag', 'some-distinct'));
         $this->assertSame(
-            ['/flags/definitions?send_cohorts&token=random_key', '/flags/?v=2', '/flags/?v=2'],
+            ['/flags/definitions?send_cohorts&token=random_key', '/flags/?v=4', '/flags/?v=4'],
             array_column($this->http_client->calls, 'path')
         );
 
@@ -2077,7 +2087,7 @@ class FeatureFlagLocalEvaluationTest extends TestCase
         $this->client = new Client(self::FAKE_API_KEY, [], $this->http_client);
         PostHog::init(null, null, $this->client);
         $this->assertNull(PostHog::getFeatureFlag('simple-flag', 'distinct-id'));
-        $this->assertSame(['/flags/?v=2'], array_column($this->http_client->calls, 'path'));
+        $this->assertSame(['/flags/?v=4'], array_column($this->http_client->calls, 'path'));
     }
 
 
@@ -2522,7 +2532,7 @@ class FeatureFlagLocalEvaluationTest extends TestCase
         $this->assertHttpCallsEqual(
             array(
                 0 => array(
-                    "path" => "/flags/?v=2",
+                    "path" => "/flags/?v=4",
                     'payload' => '{"api_key":"random_key","distinct_id":"some-distinct-id","groups":{},"person_properties":{"region":"USA","other":"thing"},"group_properties":{},"geoip_disable":false,"flag_keys_to_evaluate":["beta-feature"]}',
                     "extraHeaders" => array(0 => 'User-Agent: posthog-php/' . PostHog::VERSION),
                     "requestOptions" => array("timeout" => 3000, "shouldRetry" => false),

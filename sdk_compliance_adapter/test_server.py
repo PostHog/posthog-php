@@ -79,7 +79,8 @@ class AdapterTest(unittest.TestCase):
                 health = self.call("/health")
                 self.assertEqual(health["sdk_name"], f"posthog-php-{consumer}")
                 self.assertEqual(health["sdk_version"], self.controller.version)
-                self.assertEqual(health["capabilities"], ["capture_v0", "encoding_gzip"])
+                self.assertEqual(health["capabilities"],
+                                 ["capture_v0", "encoding_gzip", "flags_response_v4", "feature_flag_payloads"])
 
     def test_sdk_generated_uuid_and_immediate_flush(self):
         for consumer in ("lib_curl", "socket", "fork_curl"):
@@ -107,7 +108,7 @@ class AdapterTest(unittest.TestCase):
                 self.call("/flush", {})
                 self.assertEqual(len(self.mock.requests), 3)
                 for path, headers, body in self.mock.requests[:2]:
-                    self.assertEqual(path, "/flags/?v=2")
+                    self.assertEqual(path, "/flags/?v=4")
                     self.assertNotIn("Content-Encoding", headers)
                     self.assertEqual(json.loads(body)["distinct_id"], "test-user")
                 _, headers, body = self.mock.requests[2]

@@ -146,7 +146,7 @@ class MockedHttpClient extends \PostHog\HttpClient
             );
         }
 
-        // Decide endpoint: /flags/?v=2
+        // Decide endpoint: /flags/?v=4
         if (str_starts_with($path, "/flags/?")) {
             if ($this->flagsEndpointResponseQueue !== null && !empty($this->flagsEndpointResponseQueue)) {
                 $nextResponse = array_shift($this->flagsEndpointResponseQueue);

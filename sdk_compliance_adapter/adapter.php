@@ -152,7 +152,7 @@ function handleRequest(array $request, AdapterState $state): array
             return [200, ['success' => $success, 'uuid' => $state->lastUuid]];
         }
 
-        if ($request['method'] === 'POST' && $request['path'] === '/get_feature_flag') {
+        if ($request['method'] === 'POST' && in_array($request['path'], ['/get_feature_flag', '/get_feature_flag_payload'], true)) {
             if ($state->client === null) {
                 return [400, ['error' => 'SDK not initialized']];
             }
@@ -176,6 +176,19 @@ function handleRequest(array $request, AdapterState $state): array
                 : [];
             $forceRemote = (bool) ($data['force_remote'] ?? true);
             $disableGeoip = (bool) ($data['disable_geoip'] ?? false);
+
+            if ($request['path'] === '/get_feature_flag_payload') {
+                $payload = @$state->client->getFeatureFlagPayload(
+                    $key,
+                    $distinctId,
+                    $groups,
+                    $personProperties,
+                    $groupProperties,
+                );
+                // The SDK returns JSON objects as arrays, so an empty object comes back as an
+                // empty array. No contract payload is an empty JSON array.
+                return [200, ['success' => true, 'value' => $payload === [] ? new stdClass() : $payload]];
+            }
 
             if ($disableGeoip) {
                 $snapshot = $state->client->evaluateFlags(

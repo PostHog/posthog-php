@@ -13,7 +13,7 @@ def report_fixture(profile="lib_curl", failed=False):
     inventory = load_inventory()
     lines = [f"# posthog-php-{profile} Compliance Report", "", "**Date**: 2026-09-07T00:00:00Z",
              "**Duration**: 100ms", "", "## ⚠️ Some Tests Failed" if failed else "## ✅ All Tests Passed!",
-             "", "**46/47** tests passed, **1** failed" if failed else "**47/47** tests passed", "", "---", ""]
+             "", "**196/197** tests passed, **1** failed" if failed else "**197/197** tests passed", "", "---", ""]
     for suite, ids in inventory.items():
         suite_failed = failed and suite == "capture"
         lines += [f"## {suite.title()} Tests", "",
@@ -38,7 +38,7 @@ class ReportInventoryTest(unittest.TestCase):
             for failed in (False, True):
                 with self.subTest(profile=profile, failed=failed):
                     self.assertEqual(check_report(report_fixture(profile, failed), profile),
-                                     f"{profile}: selected=47, passed={46 if failed else 47}, failed={int(failed)}")
+                                     f"{profile}: selected=197, passed={196 if failed else 197}, failed={int(failed)}")
 
     def test_missing_empty_and_incomplete_reports_fail(self):
         report = report_fixture()
@@ -61,7 +61,7 @@ class ReportInventoryTest(unittest.TestCase):
             for name in suite_ids:
                 display = name.split(".", 1)[1].replace("_", " ").title()
                 report = report.replace(f"| {display} | ✅ | 1ms |\n", "")
-        for count in (47, 30, 17):
+        for count in (197, 30, 17, 150):
             report = report.replace(f"{count}/{count}", "0/0")
         with self.assertRaises(ValueError):
             check_report(report, "lib_curl")
@@ -89,9 +89,9 @@ class ReportInventoryTest(unittest.TestCase):
 
     def test_inconsistent_overall_and_suite_counts_fail(self):
         report = report_fixture()
-        variants = [report.replace("47/47", "46/47"), report.replace("47/47", "47/48"),
+        variants = [report.replace("197/197", "196/197"), report.replace("197/197", "197/198"),
                     report.replace("30/30", "29/30"), report.replace("17/17", "17/18"),
-                    report.replace("47/47", "46/47").replace("**46/47** tests passed", "**46/47** tests passed, **1** failed"),
+                    report.replace("197/197", "196/197").replace("**196/197** tests passed", "**196/197** tests passed, **1** failed"),
                     report_fixture(failed=True).replace("**1** failed", "**2** failed"),
                     report.replace("| ✅ |", "| ❌ |", 1)]
         for malformed in variants:
@@ -101,7 +101,7 @@ class ReportInventoryTest(unittest.TestCase):
     def test_failure_diagnostics_are_not_counted_as_result_rows(self):
         report = report_fixture(failed=True).replace("Expected 1 requests, got 0",
                                                     "| Diagnostic Text | ❌ | 0ms |")
-        self.assertIn("selected=47, passed=46, failed=1", check_report(report, "lib_curl"))
+        self.assertIn("selected=197, passed=196, failed=1", check_report(report, "lib_curl"))
 
 
 if __name__ == "__main__":

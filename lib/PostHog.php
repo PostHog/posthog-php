@@ -42,7 +42,7 @@ class PostHog
      * or inherits `timeout` for other consumers. Direct flag evaluation requests instead use
      * `feature_flag_request_timeout_ms`.
      *
-     * Feature flag requests to `/flags/?v=2` retry transient curl/network errors and HTTP 502/504.
+     * Feature flag requests to `/flags/?v=4` retry transient curl/network errors and HTTP 502/504.
      * `feature_flag_request_max_retries` defaults to 1; set it to 0 to disable these retries.
      * `disableGeoip` defaults to false for compatibility with existing releases. It applies to events
      * and remote flag evaluation. Per-call options override this setting; false allows GeoIP enrichment.

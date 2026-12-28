@@ -2,8 +2,8 @@
 
 The adapter runs the repository's `PostHog\Client` with production capture consumers
 and production `HttpClient` feature-flag requests. Harness 1.34.0 selects **30 server
-capture V0 tests and 17 flag tests per profile**, including UTC timestamp overrides
-and gzip. No tests are filtered; compliance assertions remain advisory in CI.
+capture V0 tests, 17 flag tests and 150 `/flags?v=4` read tests per profile**, including
+UTC timestamp overrides and gzip. No tests are filtered; compliance assertions remain advisory in CI.
 
 ## Profiles
 
@@ -40,8 +40,8 @@ profile, not certification of default PHP socket timing.
 
 ## Observation and isolation
 
-`server.py` exposes `/health`, `/init`, `/capture`, `/get_feature_flag`, `/flush`,
-`/state`, and `/reset`. It starts one PHP SDK worker per initialization. SDK traffic
+`server.py` exposes `/health`, `/init`, `/capture`, `/get_feature_flag`,
+`/get_feature_flag_payload`, `/flush`, `/state`, and `/reset`. It starts one PHP SDK worker per initialization. SDK traffic
 passes through a loopback TCP relay to the supplied **HTTP mock host**. The relay
 forwards request and response bytes unchanged, once per connection, without
 retries or response substitution. It parses copies only for request telemetry;
