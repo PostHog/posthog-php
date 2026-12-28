@@ -1,4 +1,4 @@
-"""Check inventory completeness in harness 1.34.0 Markdown; assertions stay advisory."""
+"""Check inventory completeness in harness 1.34.0 Markdown; the harness job fails on failed tests."""
 
 import argparse
 import json

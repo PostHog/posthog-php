@@ -3,7 +3,7 @@
 The adapter runs the repository's `PostHog\Client` with production capture consumers
 and production `HttpClient` feature-flag requests. Harness 1.34.0 selects **30 server
 capture V0 tests and 17 flag tests per profile**, including UTC timestamp overrides
-and gzip. No tests are filtered; compliance assertions remain advisory in CI.
+and gzip. No tests are filtered; a failed test fails the CI job.
 
 ## Profiles
 
@@ -17,8 +17,8 @@ CI runs all three profiles with distinct report artifacts. An independent
 `report-completeness` job checks each artifact against `expected_inventory.json`
 (the harness 1.34.0 server V0 and flags IDs). Missing, empty, incomplete, duplicate,
 or unexpected results and inconsistent summary counts fail this gate. Complete
-reports with failing assertions still pass the inventory gate; SDK compliance
-assertions remain advisory. The checker reads the pinned harness's Markdown result
+reports with failed tests still pass the inventory gate, because the compliance job
+itself fails on them. The checker reads the pinned harness's Markdown result
 tables, not diagnostic text or the reusable job's conclusion.
 
 All profiles use

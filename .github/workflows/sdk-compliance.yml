@@ -34,7 +34,7 @@ jobs:
       report-name: sdk-compliance-${{ matrix.consumer }}
       sdk-type: server
       concurrency: 1
-      continue-on-error: true
+      continue-on-error: false
 
   report-completeness:
     name: PHP report completeness (${{ matrix.consumer }})
