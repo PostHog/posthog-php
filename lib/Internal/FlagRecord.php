@@ -27,7 +27,7 @@ final class FlagRecord
      * @param bool|string|int|float|stdClass|null $value Typed value. Null when the flag has none,
      *     failed at v4, or could not be read.
      * @param mixed $payload Payload as sent, or a number or object value encoded as JSON.
-     * @param bool $failed Whether the flag failed to evaluate, or its record could not be read.
+     * @param bool $failed Whether the server reported that it could not evaluate the flag.
      * @param string|null $unreadableField Wire path of the field with the wrong JSON type that made
      *     the record unreadable, such as `metadata.id`. Null for a readable record.
      */
@@ -66,7 +66,7 @@ final class FlagRecord
         try {
             return self::parse($key, $raw);
         } catch (UnreadableFieldException $e) {
-            return new self($key, failed: true, unreadableField: $e->getMessage());
+            return new self($key, unreadableField: $e->getMessage());
         }
     }
 
@@ -92,10 +92,10 @@ final class FlagRecord
         return $raw instanceof stdClass && !property_exists($raw, 'value');
     }
 
-    /** Whether the server reported that it could not evaluate the flag. */
-    public function failedOnServer(): bool
+    /** Whether a known field had the wrong JSON type. The flag then reads as disabled. */
+    public function isUnreadable(): bool
     {
-        return $this->failed && $this->unreadableField === null;
+        return $this->unreadableField !== null;
     }
 
     /** The value the existing getters return. */
@@ -131,7 +131,7 @@ final class FlagRecord
         if ($this->hasExperiment !== null) {
             $detail['metadata']['has_experiment'] = $this->hasExperiment;
         }
-        if ($this->failedOnServer()) {
+        if ($this->failed) {
             $detail['failed'] = true;
         }
 
@@ -153,7 +153,10 @@ final class FlagRecord
         $typed = !self::isUntyped($raw);
 
         if ($typed) {
-            $value = self::value($raw->value);
+            $value = $raw->value;
+            if (is_array($value)) {
+                throw new UnreadableFieldException('value');
+            }
             if ($failed) {
                 // A failed record has no value or payload, whatever it carries.
                 $value = null;
@@ -172,13 +175,16 @@ final class FlagRecord
                     throw new UnreadableFieldException('value');
                 }
             }
-            // Checked like every known field, but not kept.
-            self::int($metadata, 'experiment_id', 'metadata.');
         } else {
             $variant = self::string($raw, 'variant');
             $enabled = self::bool($raw, 'enabled') ?? false;
             $value = $variant ?? $enabled;
         }
+
+        // An older record has config version 1, and any rule context in it is ignored.
+        $rules = $typed ? $metadata : null;
+        // Checked like every known field, but not kept.
+        self::int($rules, 'experiment_id', 'metadata.');
 
         return new self(
             key: $key,
@@ -194,22 +200,12 @@ final class FlagRecord
             version: self::int($metadata, 'version', 'metadata.'),
             description: self::string($metadata, 'description', 'metadata.'),
             hasExperiment: self::bool($metadata, 'has_experiment', 'metadata.'),
-            // An older record has config version 1, and any rule context in it is ignored.
-            configVersion: $typed ? self::int($metadata, 'config_version', 'metadata.') : 1,
-            ruleType: $typed ? self::string($metadata, 'rule_type', 'metadata.') : null,
-            ruleId: $typed ? self::string($metadata, 'rule_id', 'metadata.') : null,
-            variantKey: $typed ? self::string($metadata, 'variant_key', 'metadata.') : null,
-            forcedVariant: $typed ? self::bool($metadata, 'forced_variant', 'metadata.') : null,
+            configVersion: $typed ? self::int($rules, 'config_version', 'metadata.') : 1,
+            ruleType: self::string($rules, 'rule_type', 'metadata.'),
+            ruleId: self::string($rules, 'rule_id', 'metadata.'),
+            variantKey: self::string($rules, 'variant_key', 'metadata.'),
+            forcedVariant: self::bool($rules, 'forced_variant', 'metadata.'),
         );
-    }
-
-    private static function value(mixed $value): bool|string|int|float|stdClass|null
-    {
-        if (is_array($value)) {
-            throw new UnreadableFieldException('value');
-        }
-
-        return $value;
     }
 
     private static function string(?stdClass $parent, string $name, string $path = ''): ?string

@@ -10,8 +10,6 @@ use PHPUnit\Framework\Attributes\IgnoreDeprecations;
 use PHPUnit\Framework\TestCase;
 use PostHog\Client;
 use PostHog\FeatureFlagEvaluations;
-use PostHog\HttpClient;
-use PostHog\HttpResponse;
 use PostHog\Internal\FlagRecord;
 use PostHog\Internal\FlagsResponse;
 use stdClass;
@@ -24,14 +22,13 @@ class FlagsV4ResponseTest extends TestCase
 {
     private const FIXTURES = __DIR__ . '/fixtures/feature_flag_rules_v2/';
 
-    /** @var list<array{path: string, payload: ?string}> */
-    private array $calls = [];
+    /** The HTTP client of the last client made. */
+    private MockedHttpClient $http;
 
     protected function setUp(): void
     {
         global $errorMessages;
         $errorMessages = [];
-        $this->calls = [];
     }
 
     public function testFixturesMatchTheRecordedReleaseDigests(): void
@@ -69,7 +66,7 @@ class FlagsV4ResponseTest extends TestCase
         }
         $this->assertNotNull($record);
         $this->assertSame($expected->error_code === 'PARSE_ERROR', $record->unreadableField !== null);
-        $this->assertSame($expected->error_code === 'GENERAL', $record->failedOnServer());
+        $this->assertSame($expected->error_code === 'GENERAL', $record->failed);
         if ($expected->error_code !== 'PARSE_ERROR') {
             $this->assertSame($expected->config_version, $record->configVersion);
         }
@@ -120,11 +117,11 @@ class FlagsV4ResponseTest extends TestCase
         $expected = $this->readEverything(['flag' => $older]);
         $this->assertSame($legacy->value, $expected['getFeatureFlag']);
         $this->assertSame($payload === null ? null : json_decode($payload, true), $expected['getFlagPayload']);
-        $this->assertCount(1, $expected['events']);
-        $this->assertEquals(
-            ['id' => 7, 'version' => 3, 'reason' => 'Matched', 'has_experiment' => true],
-            array_intersect_key($expected['events'][0], array_flip(['id', 'version', 'reason', 'has_experiment']))
-        );
+        $this->assertCount(2, $expected['events']);
+        $details = ['id' => 7, 'version' => 3, 'reason' => 'Matched', 'has_experiment' => true];
+        foreach ($expected['events'] as $event) {
+            $this->assertEquals($details, array_intersect_key($event, $details));
+        }
         $this->assertSame($expected, $this->readEverything(['flag' => $typed]));
     }
 
@@ -208,8 +205,9 @@ class FlagsV4ResponseTest extends TestCase
         $this->assertSame($field, $response->records['bad']->unreadableField);
         $this->assertSame(['bad' => false, 'good' => 'blue'], $response->body['featureFlags']);
         $this->assertSame([], $response->body['featureFlagPayloads']);
-        $this->assertFalse($response->body['flags']['bad']['enabled']);
-        $this->assertArrayNotHasKey('failed', $response->body['flags']['bad']);
+        $legacy = $response->legacyBody()['flags']['bad'];
+        $this->assertFalse($legacy['enabled']);
+        $this->assertArrayNotHasKey('failed', $legacy);
     }
 
     public function testARecordThatIsNotAnObjectIsUnreadable(): void
@@ -363,13 +361,12 @@ class FlagsV4ResponseTest extends TestCase
         $client->flags('user');
 
         $this->assertCount($logs, preg_grep('/no typed flag values/', $errorMessages));
-        $this->assertSame(['/flags/?v=4', '/flags/?v=4'], array_column($this->calls, 'path'));
+        $this->assertSame(['/flags/?v=4', '/flags/?v=4'], array_column($this->http->calls, 'path'));
     }
 
     /** Every public read of `flag`, and the properties of its $feature_flag_called events. */
     private function readEverything(array $flags): array
     {
-        $this->calls = [];
         $client = $this->client($flags);
         $reads = [
             'getFeatureFlag' => $client->getFeatureFlag('flag', 'user'),
@@ -378,7 +375,7 @@ class FlagsV4ResponseTest extends TestCase
             'getAllFlags' => $client->getAllFlags('user'),
         ];
         // Another person, so that the snapshot's event is not deduplicated against the getter's.
-        $snapshot = $this->client($flags)->evaluateFlags('snapshot-user');
+        $snapshot = $client->evaluateFlags('snapshot-user');
         $reads += [
             'getFlag' => $snapshot->getFlag('flag'),
             'isEnabled' => $snapshot->isEnabled('flag'),
@@ -388,7 +385,7 @@ class FlagsV4ResponseTest extends TestCase
         $client->flush();
 
         $reads['events'] = [];
-        foreach ($this->calls as $call) {
+        foreach ($this->http->calls as $call) {
             if ($call['path'] !== '/batch/') {
                 continue;
             }
@@ -435,27 +432,9 @@ class FlagsV4ResponseTest extends TestCase
 
     private function clientForJson(string $json, array $options = []): Client
     {
-        $record = function (string $path, ?string $payload): void {
-            $this->calls[] = ['path' => $path, 'payload' => $payload];
-        };
-        $http = new class ($json, $record) extends HttpClient {
-            public function __construct(private readonly string $json, private readonly \Closure $record)
-            {
-                parent::__construct('app.posthog.com');
-            }
+        $this->http = new MockedHttpClient('app.posthog.com', flagsEndpointResponse: $json);
 
-            public function sendRequest(
-                string $path,
-                ?string $payload,
-                array $extraHeaders = [],
-                array $requestOptions = []
-            ): HttpResponse {
-                ($this->record)($path, $payload);
-                return new HttpResponse(str_starts_with($path, '/flags/') ? $this->json : '{"status":1}', 200);
-            }
-        };
-
-        return new Client('key', $options, $http, null);
+        return new Client('key', $options, $this->http, null);
     }
 
     /** @return array{stdClass, string} */

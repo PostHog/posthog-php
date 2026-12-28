@@ -21,6 +21,7 @@ use PostHog\SizeLimitedHash;
 class FeatureFlagLocalEvaluationTest extends TestCase
 {
     use ClockMockTrait;
+    use ErrorLogAssertionsTrait;
     protected const FAKE_API_KEY = "random_key";
 
     protected Client $client;
@@ -63,22 +64,6 @@ class FeatureFlagLocalEvaluationTest extends TestCase
         return str_contains($message, 'Client::getFeatureFlag() is deprecated')
             || str_contains($message, 'Client::isFeatureEnabled() is deprecated')
             || str_contains($message, 'Client::getFeatureFlagPayload() is deprecated');
-    }
-
-    public function checkEmptyErrorLogs(): void
-    {
-        $messages = $this->errorLogsExceptUntypedFlags();
-        $this->assertTrue(empty($messages), "Error logs are not empty: " . implode("\n", $messages));
-    }
-
-    /** The mocked /flags responses have no typed values, which a debug client logs. */
-    private function errorLogsExceptUntypedFlags(): array
-    {
-        global $errorMessages;
-        return array_values(array_filter(
-            $errorMessages,
-            fn (string $message): bool => !str_contains($message, 'has no typed flag values')
-        ));
     }
 
     private function checkOnlyUnsupportedDefinitionWarning(string $flagKey): void

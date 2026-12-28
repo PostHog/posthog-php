@@ -18,6 +18,7 @@ use PostHog\Test\Assets\MockedResponses;
 class FeatureFlagTest extends TestCase
 {
     use ClockMockTrait;
+    use ErrorLogAssertionsTrait;
 
     private const FAKE_API_KEY = "random_key";
 
@@ -41,22 +42,6 @@ class FeatureFlagTest extends TestCase
         // Reset the errorMessages array before each test
         global $errorMessages;
         $errorMessages = [];
-    }
-
-    public function checkEmptyErrorLogs(): void
-    {
-        $messages = $this->errorLogsExceptUntypedFlags();
-        $this->assertTrue(empty($messages), "Error logs are not empty: " . implode("\n", $messages));
-    }
-
-    /** The mocked /flags responses have no typed values, which a debug client logs. */
-    private function errorLogsExceptUntypedFlags(): array
-    {
-        global $errorMessages;
-        return array_values(array_filter(
-            $errorMessages,
-            fn (string $message): bool => !str_contains($message, 'has no typed flag values')
-        ));
     }
 
     private function assertAndStripBatchUuid(int $callIndex): void
