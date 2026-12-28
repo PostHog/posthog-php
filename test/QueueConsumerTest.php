@@ -35,17 +35,16 @@ class QueueConsumerTest extends TestCase
 
     public function testBatchPayloadSizeLimitAppliesToRawJson(): void
     {
-        $consumer = new QueueConsumerTestConsumer([]);
-
-        $emptyPayload = $consumer->encodedBatchPayload([['event' => '']]);
+        $emptyPayload = (new QueueConsumerTestConsumer([]))->encodedBatchPayload([['event' => '']]);
         $this->assertIsString($emptyPayload);
+        $consumer = new LibCurl('test-key', [], new MockedHttpClient('app.posthog.com'));
 
         $remainingBytes = (1024 * 1024) - strlen($emptyPayload);
         $belowLimit = [['event' => str_repeat('x', $remainingBytes - 1)]];
         $atLimit = [['event' => str_repeat('x', $remainingBytes)]];
 
-        $this->assertIsString($consumer->encodedBatchPayload($belowLimit));
-        $this->assertFalse($consumer->encodedBatchPayload($atLimit));
+        $this->assertTrue($consumer->flushBatch($belowLimit));
+        $this->assertSame('payload_too_large', $consumer->flushBatch($atLimit));
     }
 
     public function testBatchPayloadEncodingFailureIsNotSendable(): void
@@ -72,7 +71,7 @@ class QueueConsumerTest extends TestCase
 
         $result = $consumer->flushBatch([['event' => str_repeat('x', 1024 * 1024)]]);
 
-        $this->assertSame('non_retryable_failure', $result);
+        $this->assertSame('payload_too_large', $result);
         $this->assertNull($httpClient->calls);
     }
 
@@ -98,7 +97,7 @@ class QueueConsumerTest extends TestCase
             @unlink($file);
         }
 
-        $this->assertSame('non_retryable_failure', $result);
+        $this->assertSame('payload_too_large', $result);
         $this->assertSame([], $createdByTest);
     }
 
@@ -120,7 +119,7 @@ class QueueConsumerTest extends TestCase
 
         $result = $consumer->flushBatch([['event' => str_repeat('x', 1024 * 1024)]]);
 
-        $this->assertSame('non_retryable_failure', $result);
+        $this->assertSame('payload_too_large', $result);
         $this->assertFalse($networkAttempted);
     }
 
@@ -160,19 +159,131 @@ class QueueConsumerTest extends TestCase
         $this->assertSame([[0, 'Dropped an event larger than 1024KB']], $errors);
     }
 
-    public function testRetryableFailureOfASmallerBatchKeepsEveryEventQueued(): void
+    public function testFullBatchOverTheSizeLimitIsPackedWithoutEncodingItRepeatedly(): void
     {
-        $httpClient = new MockedHttpClient(
-            'app.posthog.com',
-            batchEndpointResponse: '{"status":0}',
-            batchEndpointResponseCode: 503
-        );
+        $httpClient = new MockedHttpClient('app.posthog.com');
+        $consumer = new class ('test-key', [], $httpClient) extends LibCurl {
+            public int $encodedEvents = 0;
+
+            protected function encodeBatchPayload($batch)
+            {
+                $this->encodedEvents += count($batch);
+                return parent::encodeBatchPayload($batch);
+            }
+        };
+
+        for ($i = 0; $i < 100; ++$i) {
+            $consumer->enqueue(['properties' => ['data' => str_repeat('x', 400_000)]] + $this->message("event-$i"));
+        }
+
+        $sent = $this->sentBatches($httpClient);
+        $this->assertCount(50, $sent);
+        $this->assertSame(array_map(static fn (int $i): string => "event-$i", range(0, 99)), array_merge(...$sent));
+        // Once in the batch that was too large, and once in the batch that was sent.
+        $this->assertSame(200, $consumer->encodedEvents);
+        $this->assertSame([], $this->queuedItems($consumer));
+    }
+
+    public function testForkCurlBatchThatEscapingMakesTooLargeIsHalved(): void
+    {
+        $consumer = new class ('test-key', ['batch_size' => 4]) extends ForkCurl {
+            public array $attempts = [];
+
+            public function flushBatch($messages)
+            {
+                $events = implode(',', array_column($messages, 'event'));
+                try {
+                    $result = parent::flushBatch($messages);
+                } catch (RuntimeException) {
+                    $this->attempts[] = $events;
+                    return true;
+                }
+                $this->attempts[] = "$events $result";
+
+                return $result;
+            }
+
+            // Called once the batch has passed the size checks. Stops before curl is started.
+            protected function ssl(): never
+            {
+                throw new RuntimeException('Batch fits');
+            }
+        };
+
+        // 400 KB of JSON, but shell escaping makes each apostrophe four bytes.
+        foreach (['a', 'b', 'c', 'd'] as $event) {
+            $consumer->enqueue(['properties' => ['data' => str_repeat("'", 100_000)]] + $this->message($event));
+        }
+
+        $this->assertSame(['a,b,c,d payload_too_large', 'a,b', 'c,d'], $consumer->attempts);
+        $this->assertSame([], $this->queuedItems($consumer));
+    }
+
+    public static function smallerBatchFailureCases(): array
+    {
+        return [
+            'first smaller batch fails' => [[503], [['a', 'b']], ['a', 'b', 'c', 'd']],
+            'second smaller batch fails' => [[200, 503], [['a', 'b'], ['c', 'd']], ['c', 'd']],
+        ];
+    }
+
+    #[DataProvider('smallerBatchFailureCases')]
+    public function testRetryableFailureOfASmallerBatchKeepsUnsentEventsQueued(
+        array $statuses,
+        array $attempted,
+        array $queued
+    ): void {
+        $httpClient = $this->scriptedHttpClient($statuses);
         $consumer = $this->consumerWithOversizedBatch($httpClient);
 
         $this->assertFalse($consumer->flush());
 
-        $this->assertSame([['a', 'b']], $this->sentBatches($httpClient));
-        $this->assertSame(['a', 'b', 'c', 'd'], array_column($this->queuedItems($consumer), 'event'));
+        $this->assertSame($attempted, $httpClient->batches);
+        $this->assertSame($queued, array_column($this->queuedItems($consumer), 'event'));
+    }
+
+    public function testBatchTheServerCallsTooLargeIsNotSplit(): void
+    {
+        $httpClient = $this->scriptedHttpClient([413]);
+        $consumer = new LibCurl('test-key', ['batch_size' => 2], $httpClient);
+        $consumer->enqueue($this->message('a'));
+
+        $this->assertFalse($consumer->enqueue($this->message('b')));
+
+        $this->assertSame([['a', 'b']], $httpClient->batches);
+        $this->assertSame([], $this->queuedItems($consumer));
+    }
+
+    public function testRejectionOfASuspendedFlushIsNotMistakenForAnOversizedEvent(): void
+    {
+        $errors = [];
+        $httpClient = $this->scriptedHttpClient([400], static function (int $sent): void {
+            if (1 === $sent) {
+                \Fiber::suspend();
+            }
+        });
+        $consumer = new LibCurl(
+            'test-key',
+            [
+                'error_handler' => static function ($code, $message) use (&$errors): void {
+                    $errors[] = $message;
+                },
+            ],
+            $httpClient
+        );
+        $consumer->enqueue($this->message('a'));
+        $consumer->enqueue($this->message('b'));
+        $fiber = new \Fiber(static fn () => $consumer->flush());
+        $fiber->start();
+
+        $consumer->enqueue(['properties' => ['data' => str_repeat('x', 1024 * 1024)]] + $this->message('huge'));
+        $this->assertFalse($consumer->flush());
+        $consumer->enqueue($this->message('later'));
+        $fiber->resume();
+
+        $this->assertFalse($fiber->getReturn());
+        $this->assertSame([['a', 'b'], ['a', 'b']], $httpClient->batches);
+        $this->assertSame(['Dropped an event larger than 1024KB'], $errors);
     }
 
     public function testRetryableFlushFailureKeepsBatchQueued(): void
@@ -510,6 +621,33 @@ class QueueConsumerTest extends TestCase
                 ($this->duringSend)();
 
                 return new HttpResponse(200 === $this->status ? '{"status":1}' : '{"status":0}', $this->status);
+            }
+        };
+    }
+
+    /** Answers with each status in turn, then with 200. */
+    private function scriptedHttpClient(array $statuses, ?Closure $duringSend = null): HttpClient
+    {
+        return new class ($statuses, $duringSend) extends HttpClient {
+            public array $batches = [];
+
+            public function __construct(private array $statuses, private ?Closure $duringSend)
+            {
+            }
+
+            public function sendRequest(
+                string $path,
+                ?string $payload,
+                array $extraHeaders = [],
+                array $requestOptions = []
+            ): HttpResponse {
+                $this->batches[] = array_column(json_decode($payload, true)['batch'], 'event');
+                $status = array_shift($this->statuses) ?? 200;
+                if (null !== $this->duringSend) {
+                    ($this->duringSend)(count($this->batches));
+                }
+
+                return new HttpResponse('{"status":1}', $status);
             }
         };
     }

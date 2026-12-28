@@ -61,6 +61,9 @@ class LibCurl extends QueueConsumer
         if (false === $payload) {
             return self::FLUSH_BATCH_NON_RETRYABLE_FAILURE;
         }
+        if ($this->payloadExceedsSizeLimit($payload)) {
+            return self::FLUSH_BATCH_PAYLOAD_TOO_LARGE;
+        }
 
         $isCompressed = false;
         if ($this->compress_request) {

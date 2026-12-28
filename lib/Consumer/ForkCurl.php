@@ -47,6 +47,9 @@ class ForkCurl extends QueueConsumer
         if (false === $payload) {
             return self::FLUSH_BATCH_NON_RETRYABLE_FAILURE;
         }
+        if ($this->payloadExceedsSizeLimit($payload)) {
+            return self::FLUSH_BATCH_PAYLOAD_TOO_LARGE;
+        }
 
         // Escape for shell usage and reject payloads that expand beyond the
         // configured safety limit before creating compression temporary files.
@@ -57,7 +60,7 @@ class ForkCurl extends QueueConsumer
             return self::FLUSH_BATCH_NON_RETRYABLE_FAILURE;
         }
         if ($this->payloadExceedsSizeLimit($payload)) {
-            return self::FLUSH_BATCH_NON_RETRYABLE_FAILURE;
+            return self::FLUSH_BATCH_PAYLOAD_TOO_LARGE;
         }
 
         $protocol = $this->ssl() ? "https://" : "http://";

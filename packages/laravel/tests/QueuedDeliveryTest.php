@@ -126,6 +126,20 @@ class QueuedDeliveryTest extends TestCase
         $this->assertCount(1, $requests);
     }
 
+    public function testOversizedEventIsDroppedWithoutTheRestOfItsBatch(): void
+    {
+        Bus::fake();
+        $manager = $this->app->make(PostHog::class);
+        foreach (['first' => 1, 'huge' => 1024 * 1024, 'second' => 1] as $event => $bytes) {
+            $manager->capture($event, ['data' => str_repeat('x', $bytes)]);
+        }
+
+        $this->assertFalse($manager->flush());
+
+        $events = Bus::dispatched(DeliverEvents::class)->flatMap(fn ($job) => json_decode($job->events, true));
+        $this->assertSame(['first', 'second'], $events->pluck('event')->all());
+    }
+
     public function testQueueOutageReturnsFalseAndKeepsTheBatchForALaterFlush(): void
     {
         $jobs = [];

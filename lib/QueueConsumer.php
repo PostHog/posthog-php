@@ -28,6 +28,9 @@ abstract class QueueConsumer extends Consumer
     // flushBatch() returns this when retrying the same batch would block the queue.
     protected const FLUSH_BATCH_NON_RETRYABLE_FAILURE = 'non_retryable_failure';
 
+    // flushBatch() returns this when the payload is over the size limit, so nothing was sent.
+    protected const FLUSH_BATCH_PAYLOAD_TOO_LARGE = 'payload_too_large';
+
     protected $type = "QueueConsumer";
 
     protected $queue;
@@ -37,7 +40,6 @@ abstract class QueueConsumer extends Consumer
     protected $flush_after = null;
     protected $retry_cooldown_until = null;
     private $flushing = false;
-    private $payload_too_large = false;
     protected $maximum_backoff_duration = 10000;    // Set maximum waiting limit to 10s
     protected $host = "us.i.posthog.com";
     protected $compress_request = false;
@@ -143,8 +145,8 @@ abstract class QueueConsumer extends Consumer
     /**
      * Flushes our queue of messages by batching them to the server.
      *
-     * A batch over the payload size limit is halved until it fits. An event that is over the limit
-     * on its own is reported and dropped, and the events after it are still sent.
+     * A batch over the payload size limit is sent as several smaller ones. An event that is over the
+     * limit on its own is reported and dropped, and the events after it are still sent.
      *
      * @return bool True when all queued batches were sent successfully.
      */
@@ -159,21 +161,20 @@ abstract class QueueConsumer extends Consumer
             $remaining = count($this->queue);
             $success = true;
             $droppedEvent = false;
-            $batchLimit = $this->batch_size;
+            $splitSizes = [];
 
             while ($remaining > 0 && $this->queue && $success) {
-                $batchSize = min($batchLimit, $remaining);
+                $batchSize = min($splitSizes[0] ?? $this->batch_size, $remaining);
                 $batch = array_slice($this->queue, 0, $batchSize);
-                $this->payload_too_large = false;
                 $result = $this->flushBatch($batch);
-                $tooLarge = $this->payload_too_large && self::FLUSH_BATCH_NON_RETRYABLE_FAILURE === $result;
+                $tooLarge = self::FLUSH_BATCH_PAYLOAD_TOO_LARGE === $result;
 
                 if ($tooLarge && count($batch) > 1) {
-                    $batchLimit = intdiv(count($batch), 2);
+                    array_splice($splitSizes, 0, 1, $this->splitOversizedBatch($batch));
                     continue;
                 }
 
-                $batchLimit = $this->batch_size;
+                array_shift($splitSizes);
                 $success = true === $result || $tooLarge;
 
                 $this->retry_cooldown_until = self::FLUSH_BATCH_RETRYABLE_FAILURE === $result
@@ -197,6 +198,44 @@ abstract class QueueConsumer extends Consumer
         $this->resetFlushTimer();
 
         return $success && !$droppedEvent;
+    }
+
+    /**
+     * Plan smaller batches for a batch that is over the payload size limit.
+     *
+     * Events are only measured here, so batches within the limit are still encoded just once.
+     *
+     * @param array<int, array<string, mixed>> $batch Batch of at least two messages.
+     * @return array<int, int> Number of messages in each smaller batch, in order.
+     */
+    private function splitOversizedBatch(array $batch): array
+    {
+        $envelopeBytes = strlen((string) JsonEncoder::encode($this->payload([])));
+        $sizes = [];
+        $bytes = self::MAX_BATCH_PAYLOAD_SIZE;
+
+        foreach ($batch as $message) {
+            $messageBytes = strlen((string) JsonEncoder::encode($message)) + 1; // 1 for the comma
+            if ($bytes + $messageBytes >= self::MAX_BATCH_PAYLOAD_SIZE) {
+                $sizes[] = 0;
+                $bytes = $envelopeBytes - 1; // The first message has no comma
+            }
+            $sizes[array_key_last($sizes)]++;
+            $bytes += $messageBytes;
+        }
+
+        if (count($sizes) === 1) {
+            // The JSON fits, but the transport made it larger. ForkCurl does when it escapes quotes.
+            $half = intdiv(count($batch), 2);
+            $sizes = [$half, count($batch) - $half];
+        }
+
+        if ($this->debug()) {
+            error_log("[PostHog][" . $this->type . "] Splitting a batch larger than "
+                . self::MAX_BATCH_PAYLOAD_SIZE_HUMAN . " into " . count($sizes) . " smaller batches");
+        }
+
+        return $sizes;
     }
 
     /**
@@ -281,23 +320,16 @@ abstract class QueueConsumer extends Consumer
     }
 
     /**
-     * Encode a batch and enforce the transport-independent payload size limit.
-     *
-     * The limit applies to the raw JSON body, before transport-specific escaping,
-     * compression, or HTTP framing.
+     * Encode a batch as the raw JSON request body.
      *
      * @param array<int, array<string, mixed>> $batch Batch of messages to encode.
-     * @return string|false Encoded payload, or false when it cannot be sent.
+     * @return string|false Encoded payload, or false when it cannot be encoded.
      */
     protected function encodeBatchPayload($batch)
     {
         $payload = JsonEncoder::encode($this->payload($batch));
         if (false === $payload) {
             $this->handleError(json_last_error(), "Failed to encode batch payload: " . json_last_error_msg());
-            return false;
-        }
-
-        if ($this->payloadExceedsSizeLimit($payload)) {
             return false;
         }
 
@@ -312,18 +344,7 @@ abstract class QueueConsumer extends Consumer
      */
     protected function payloadExceedsSizeLimit($payload)
     {
-        if (strlen($payload) < self::MAX_BATCH_PAYLOAD_SIZE) {
-            return false;
-        }
-
-        $this->payload_too_large = true;
-
-        if ($this->debug()) {
-            $msg = "Message size is larger than " . self::MAX_BATCH_PAYLOAD_SIZE_HUMAN;
-            error_log("[PostHog][" . $this->type . "] " . $msg);
-        }
-
-        return true;
+        return strlen($payload) >= self::MAX_BATCH_PAYLOAD_SIZE;
     }
 
     /**
