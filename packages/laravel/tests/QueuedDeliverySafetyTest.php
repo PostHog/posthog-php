@@ -2,6 +2,8 @@
 
 namespace PostHog\Laravel\Tests;
 
+use Fiber;
+use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Queue\Connectors\ConnectorInterface;
 use Illuminate\Queue\DatabaseQueue;
@@ -263,6 +265,37 @@ class QueuedDeliverySafetyTest extends TestCase
         $this->assertSame(2, $this->app['queue']->connection('database')->size('analytics'));
         $row = $this->app['db']->connection('queue')->table('jobs')->orderByDesc('id')->first();
         $this->assertSame('rolled back', $this->events(json_decode($row->payload, true))[0]['event']);
+    }
+
+    public function testRollbackDuringASuspendedFlushRestoresTheBatchWithoutLosingEvents(): void
+    {
+        $sent = [];
+        $dispatcher = $this->createStub(Dispatcher::class);
+        $dispatcher->method('dispatch')->willReturnCallback(static function (DeliverEvents $job) use (&$sent): void {
+            $sent[] = array_column(json_decode($job->events, true), 'event');
+            if (count($sent) === 2) {
+                Fiber::suspend();
+            }
+        });
+        $this->app->instance(Dispatcher::class, $dispatcher);
+        $manager = $this->app->make(PostHog::class);
+        $connection = $this->app['db']->connection('testing');
+        $connection->beginTransaction();
+        $manager->capture('rolled back', distinctId: 'actor');
+        $this->assertTrue($manager->flush());
+        $this->app['config']->set('queue.connections.database.after_commit', false);
+
+        // Too large for one batch, so the second event is still queued when the first job is dispatched.
+        $manager->capture('first', ['data' => str_repeat('x', 600_000)], 'actor');
+        $manager->capture('second', ['data' => str_repeat('x', 600_000)], 'actor');
+        $fiber = new Fiber(static fn () => $manager->flush());
+        $fiber->start();
+        $connection->rollBack();
+        $fiber->resume();
+
+        $this->assertTrue($fiber->getReturn());
+        $this->assertTrue($manager->flush());
+        $this->assertSame([['first'], ['second'], ['rolled back']], $sent);
     }
 
     public static function rollbackBoundaries(): array

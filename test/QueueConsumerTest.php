@@ -302,8 +302,9 @@ class QueueConsumerTest extends TestCase
         $fiber->resume();
 
         $this->assertFalse($fiber->getReturn());
-        $this->assertSame([['a', 'b'], ['a', 'b']], $httpClient->batches);
+        $this->assertSame([['a', 'b']], $httpClient->batches);
         $this->assertSame(['Dropped an event larger than 1024KB'], $errors);
+        $this->assertSame(['later'], array_column($this->queuedItems($consumer), 'event'));
     }
 
     public function testRetryableFlushFailureKeepsBatchQueued(): void
@@ -594,11 +595,154 @@ class QueueConsumerTest extends TestCase
         $this->assertNotContains([], $consumer->flushedBatches);
     }
 
+    public static function overlappingFlushCases(): array
+    {
+        return [
+            'first flush succeeds' => [200, false, ['d']],
+            'first flush is rejected' => [400, false, ['d']],
+            'first flush fails and can be retried' => [503, false, ['a', 'b', 'd']],
+            'first flush throws' => [200, true, ['a', 'b', 'd']],
+        ];
+    }
+
+    #[DataProvider('overlappingFlushCases')]
+    public function testOverlappingFlushesNeitherLoseNorRepeatEvents(int $status, bool $throws, array $queued): void
+    {
+        $httpClient = $this->scriptedHttpClient([$status], static function (int $sent) use ($throws): void {
+            if (1 === $sent) {
+                \Fiber::suspend();
+                if ($throws) {
+                    throw new RuntimeException('send failed');
+                }
+            }
+        });
+        $consumer = new LibCurl('test-key', [], $httpClient);
+        $consumer->enqueue($this->message('a'));
+        $consumer->enqueue($this->message('b'));
+        $fiber = new \Fiber(static function () use ($consumer): bool {
+            try {
+                return $consumer->flush();
+            } catch (RuntimeException) {
+                return false;
+            }
+        });
+        $fiber->start();
+
+        $consumer->enqueue($this->message('c'));
+        $this->assertTrue($consumer->flush());
+        $consumer->enqueue($this->message('d'));
+        $fiber->resume();
+
+        $this->assertSame(200 === $status && !$throws, $fiber->getReturn());
+        $this->assertSame($queued, array_column($this->queuedItems($consumer), 'event'));
+        $this->assertTrue($consumer->flush());
+        $this->assertSame([['a', 'b'], ['c'], $queued], $httpClient->batches);
+        $this->assertSame([], $this->queuedItems($consumer));
+    }
+
+    public function testOverlappingFlushDoesNotDisturbASplitBatch(): void
+    {
+        $httpClient = $this->scriptedHttpClient([], static function (int $sent): void {
+            if (1 === $sent) {
+                \Fiber::suspend();
+            }
+        });
+        $consumer = $this->consumerWithOversizedBatch($httpClient);
+        $fiber = new \Fiber(static fn () => $consumer->flush());
+        $fiber->start();
+
+        $consumer->enqueue($this->message('e'));
+        $this->assertTrue($consumer->flush());
+        $fiber->resume();
+
+        $this->assertTrue($fiber->getReturn());
+        $this->assertSame([['a', 'b'], ['e'], ['c', 'd']], $httpClient->batches);
+        $this->assertSame([], $this->queuedItems($consumer));
+    }
+
+    public function testCapturesDuringASuspendedFlushWaitForTheirOwnBatchOrInterval(): void
+    {
+        $previousClock = Clock::get();
+        $clock = new MockClock();
+        Clock::set($clock);
+
+        try {
+            $httpClient = $this->scriptedHttpClient([], static function (int $sent): void {
+                if (1 === $sent) {
+                    \Fiber::suspend();
+                }
+            });
+            $consumer = new LibCurl('test-key', ['batch_size' => 3, 'flush_interval_seconds' => 5], $httpClient);
+            $consumer->enqueue($this->message('a'));
+            $clock->sleep(6);
+            $fiber = new \Fiber(fn () => $consumer->enqueue($this->message('b')));
+            $fiber->start();
+            $this->assertSame([['a', 'b']], $httpClient->batches);
+
+            foreach (['c', 'd', 'e', 'f'] as $event) {
+                $consumer->enqueue($this->message($event));
+            }
+            $this->assertSame([['a', 'b'], ['c', 'd', 'e']], $httpClient->batches);
+
+            $clock->sleep(6);
+            $consumer->enqueue($this->message('g'));
+            $fiber->resume();
+
+            $this->assertSame([['a', 'b'], ['c', 'd', 'e'], ['f', 'g']], $httpClient->batches);
+            $this->assertSame([], $this->queuedItems($consumer));
+        } finally {
+            Clock::set($previousClock);
+        }
+    }
+
+    public function testEventsAlreadySentByASuspendedFlushDoNotDelayNewOnes(): void
+    {
+        $httpClient = $this->scriptedHttpClient([], static function (int $sent): void {
+            if (2 === $sent) {
+                \Fiber::suspend();
+            }
+        });
+        $consumer = new LibCurl('test-key', ['batch_size' => 2], $httpClient);
+        (new \ReflectionProperty(QueueConsumer::class, 'queue'))
+            ->setValue($consumer, array_map($this->message(...), ['a', 'b', 'c', 'd']));
+        $fiber = new \Fiber(static fn () => $consumer->flush());
+        $fiber->start();
+
+        $consumer->enqueue($this->message('e'));
+        $this->assertSame([['a', 'b'], ['c', 'd']], $httpClient->batches);
+        $consumer->enqueue($this->message('f'));
+        $this->assertSame([['a', 'b'], ['c', 'd'], ['e', 'f']], $httpClient->batches);
+        $fiber->resume();
+
+        $this->assertSame([], $this->queuedItems($consumer));
+    }
+
+    public function testFlushResumedAfterTheDestructorLeavesTheQueueAlone(): void
+    {
+        $httpClient = $this->scriptedHttpClient([], static function (int $sent): void {
+            if (1 === $sent) {
+                \Fiber::suspend();
+            }
+        });
+        $consumer = $this->consumerWithOversizedBatch($httpClient);
+        $fiber = new \Fiber(static fn () => $consumer->flush());
+        $fiber->start();
+
+        $consumer->__destruct();
+        $consumer->enqueue($this->message('later'));
+        $fiber->resume();
+
+        $this->assertSame([['a', 'b'], ['a', 'b'], ['c', 'd']], $httpClient->batches);
+        $this->assertSame(['later'], array_column($this->queuedItems($consumer), 'event'));
+    }
+
     public static function abandonedFlushCases(): array
     {
         return [
+            'still suspended at shutdown' => ['suspend', ['first', 'first']],
             'exit during a send' => ['exit', ['first', 'first']],
             'fatal error during a send' => ['fatal', ['first', 'first,$exception']],
+            'fatal error that frees nothing' => ['fatal-in-place', ['first', 'first,$exception']],
         ];
     }
 

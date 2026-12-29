@@ -78,7 +78,7 @@ final class QueuedConsumer extends LibCurl
             $capacity = new DeferredCapacity(function (bool $discarded) use ($count, $job): void {
                 $this->deferredEvents -= $count;
                 if ($discarded) {
-                    $this->queue = array_merge($this->queue, json_decode($job->events, flags: JSON_THROW_ON_ERROR));
+                    array_push($this->queue, ...json_decode($job->events, flags: JSON_THROW_ON_ERROR));
                 }
             });
             $this->app['db.transactions']->addCallback(function () use ($job, $capacity): void {
@@ -90,7 +90,7 @@ final class QueuedConsumer extends LibCurl
                     } catch (Throwable) {
                         // A diagnostic callback must not fail an already-committed application transaction.
                     }
-                    $this->queue = array_merge($this->queue, json_decode($job->events, flags: JSON_THROW_ON_ERROR));
+                    array_push($this->queue, ...json_decode($job->events, flags: JSON_THROW_ON_ERROR));
                 } finally {
                     $capacity->release();
                 }

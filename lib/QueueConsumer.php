@@ -5,6 +5,7 @@ namespace PostHog;
 use PostHog\Internal\JsonEncoder;
 use Symfony\Component\Clock\Clock;
 use Throwable;
+use WeakMap;
 
 /**
  * Base class for consumers that batch messages before delivery.
@@ -39,7 +40,10 @@ abstract class QueueConsumer extends Consumer
     protected $flush_interval = 5.0;
     protected $flush_after = null;
     protected $retry_cooldown_until = null;
-    private $flushing = false;
+
+    /** @var WeakMap<object, array<int, mixed>> Queued events each running flush has claimed, by queue key. */
+    private WeakMap $claims;
+
     protected $maximum_backoff_duration = 10000;    // Set maximum waiting limit to 10s
     protected $host = "us.i.posthog.com";
     protected $compress_request = false;
@@ -91,6 +95,7 @@ abstract class QueueConsumer extends Consumer
         }
 
         $this->queue = array();
+        $this->claims = new WeakMap();
     }
 
     /**
@@ -101,6 +106,9 @@ abstract class QueueConsumer extends Consumer
         if ($this->inRetryCooldown()) {
             return;
         }
+
+        // A flush still suspended in a Fiber by now will not finish, so send its events here.
+        $this->claims = new WeakMap();
 
         try {
             $this->flush();
@@ -148,7 +156,10 @@ abstract class QueueConsumer extends Consumer
      * A batch over the payload size limit is sent as several smaller ones. An event that is over the
      * limit on its own is reported and dropped, and the events after it are still sent.
      *
-     * @return bool True when all queued batches were sent successfully.
+     * Flushes can overlap when one is suspended in a Fiber or coroutine. Each one only sends the events
+     * that no other flush has claimed.
+     *
+     * @return bool True when all batches claimed by this flush were sent successfully.
      */
     public function flush()
     {
@@ -156,17 +167,29 @@ abstract class QueueConsumer extends Consumer
             return false;
         }
 
-        $this->flushing = true;
+        if (in_array(error_get_last()['type'] ?? null, [E_ERROR, E_CORE_ERROR, E_COMPILE_ERROR], true)) {
+            // A fatal error ended every flush, without running `finally` and maybe without freeing $claim.
+            $this->claims = new WeakMap();
+        }
+
+        // Events stay in the queue until they are sent, so exit() or a fatal error does not lose them.
+        // exit() also skips `finally`, but it frees $claim, which removes the claim from the WeakMap.
+        $claim = new \stdClass();
+        $pending = $this->unclaimedEvents();
+        $this->claims[$claim] = $pending;
+        $this->resetFlushTimer();
+
         try {
-            $remaining = count($this->queue);
             $success = true;
             $droppedEvent = false;
             $splitSizes = [];
 
-            while ($remaining > 0 && $this->queue && $success) {
-                $batchSize = min($splitSizes[0] ?? $this->batch_size, $remaining);
-                $batch = array_slice($this->queue, 0, $batchSize);
-                $result = $this->flushBatch($batch);
+            while ($pending && $success) {
+                $batch = array_slice($pending, 0, $splitSizes[0] ?? $this->batch_size, true);
+                $result = $this->flushBatch(array_values($batch));
+                if (!isset($this->claims[$claim])) {
+                    return true === $result; // The destructor has taken over these events.
+                }
                 $tooLarge = self::FLUSH_BATCH_PAYLOAD_TOO_LARGE === $result;
 
                 if ($tooLarge && count($batch) > 1) {
@@ -182,8 +205,10 @@ abstract class QueueConsumer extends Consumer
                     : null;
 
                 if ($success || self::FLUSH_BATCH_RETRYABLE_FAILURE !== $result) {
-                    array_splice($this->queue, 0, $batchSize);
-                    $remaining -= $batchSize;
+                    foreach ($batch as $key => $message) {
+                        unset($pending[$key], $this->queue[$key]);
+                    }
+                    $this->claims[$claim] = $pending;
                 }
 
                 if ($tooLarge) {
@@ -192,7 +217,10 @@ abstract class QueueConsumer extends Consumer
                 }
             }
         } finally {
-            $this->flushing = false;
+            unset($this->claims[$claim]);
+            if (count($this->claims) === 0) {
+                $this->queue = array_values($this->queue);
+            }
         }
 
         $this->resetFlushTimer();
@@ -257,7 +285,7 @@ abstract class QueueConsumer extends Consumer
         }
 
         $wasEmpty = $count === 0;
-        $count = array_push($this->queue, $item);
+        $this->queue[] = $item;
 
         if ($wasEmpty) {
             $this->resetFlushTimer();
@@ -267,7 +295,13 @@ abstract class QueueConsumer extends Consumer
             return true;
         }
 
-        if ($this->flush_interval === 0.0 || $count >= $this->batch_size || $this->flushIntervalElapsed()) {
+        // Captures run often, so count the unclaimed events without going through the queue.
+        $waiting = count($this->queue);
+        foreach ($this->claims as $claimed) {
+            $waiting -= count($claimed);
+        }
+
+        if ($this->flush_interval === 0.0 || $waiting >= $this->batch_size || $this->flushIntervalElapsed()) {
             return $this->flush(); // return ->flush() result: true on success
         }
 
@@ -281,14 +315,25 @@ abstract class QueueConsumer extends Consumer
             : null;
     }
 
+    /** @return array<int, mixed> Queued events that no running flush has claimed, by queue key. */
+    private function unclaimedEvents(): array
+    {
+        $claimed = [];
+        foreach ($this->claims as $events) {
+            $claimed += $events;
+        }
+
+        return $claimed ? array_diff_key($this->queue, $claimed) : $this->queue;
+    }
+
+    /** Whether this call comes from inside a flush, such as from `error_handler`. */
     private function flushRunning(): bool
     {
-        if (!$this->flushing) {
+        if (count($this->claims) === 0) {
             return false;
         }
 
-        // PHP skips `finally` on exit() and fatal errors, so the flag can be stale.
-        // Trust it only while a flush() on this consumer is still on the stack.
+        // A claim can also belong to a flush suspended in another Fiber, which must not block this one.
         $frames = debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS);
         foreach (array_slice($frames, 2) as $frame) {
             if (($frame['object'] ?? null) === $this && $frame['function'] === 'flush') {
