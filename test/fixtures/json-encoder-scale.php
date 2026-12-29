@@ -18,8 +18,7 @@ if ($argv[3] === 'native') {
     $encoded = PostHog\Internal\JsonEncoder::encode(['batch' => $batch, 'api_key' => 'test-key']);
     $consumer = new PostHog\Test\QueueConsumerTestConsumer([]);
     $payload = $consumer->encodedBatchPayload($batch);
-    $expectedPayload = $argv[2] === 'siblings' ? false : $encoded;
-    if ($payload !== $expectedPayload || json_last_error() !== JSON_ERROR_NONE) {
+    if ($payload !== $encoded || json_last_error() !== JSON_ERROR_NONE) {
         exit(3);
     }
 }

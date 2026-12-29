@@ -54,6 +54,9 @@ final class QueuedConsumer extends LibCurl
         if ($payload === false) {
             return self::FLUSH_BATCH_NON_RETRYABLE_FAILURE;
         }
+        if ($this->payloadExceedsSizeLimit($payload)) {
+            return self::FLUSH_BATCH_PAYLOAD_TOO_LARGE;
+        }
         // Round-trip JSON before persistence: no credentials, closures or application objects in jobs.
         try {
             $events = json_encode(json_decode($payload, flags: JSON_THROW_ON_ERROR)->batch, JSON_THROW_ON_ERROR);

@@ -12,7 +12,8 @@ $summary = ['bytes' => strlen($encoded), 'sha256' => hash('sha256', $encoded)];
 unset($encoded);
 if ($argv[2] === 'sdk') {
     $consumer = new PostHog\Test\QueueConsumerTestConsumer([]);
-    if ($consumer->encodedBatchPayload($batch) !== false || json_last_error() !== JSON_ERROR_NONE) {
+    $payload = (string) $consumer->encodedBatchPayload($batch);
+    if (hash('sha256', $payload) !== $summary['sha256'] || json_last_error() !== JSON_ERROR_NONE) {
         exit(2);
     }
 }
