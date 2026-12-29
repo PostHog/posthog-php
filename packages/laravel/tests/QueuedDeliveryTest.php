@@ -138,6 +138,22 @@ class QueuedDeliveryTest extends TestCase
 
         $events = Bus::dispatched(DeliverEvents::class)->flatMap(fn ($job) => json_decode($job->events, true));
         $this->assertSame(['first', 'second'], $events->pluck('event')->all());
+        Bus::assertDispatchedTimes(DeliverEvents::class, 2);
+    }
+
+    public function testBatchOverTheSizeLimitIsQueuedAsSmallerJobs(): void
+    {
+        Bus::fake();
+        $manager = $this->app->make(PostHog::class);
+        foreach (['a', 'b', 'c', 'd'] as $event) {
+            $manager->capture($event, ['data' => str_repeat('x', 400_000)]);
+        }
+
+        $this->assertTrue($manager->flush());
+
+        $jobs = Bus::dispatched(DeliverEvents::class)
+            ->map(fn ($job) => array_column(json_decode($job->events, true), 'event'));
+        $this->assertSame([['a', 'b'], ['c', 'd']], $jobs->all());
     }
 
     public function testQueueOutageReturnsFalseAndKeepsTheBatchForALaterFlush(): void

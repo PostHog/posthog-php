@@ -51,6 +51,12 @@ class ForkCurl extends QueueConsumer
             return self::FLUSH_BATCH_PAYLOAD_TOO_LARGE;
         }
 
+        // escapeshellarg() ends the process if the result is over the system's argument limit,
+        // so check the escaped size first. It adds two quotes, and three bytes for every ' inside.
+        if (strlen($payload) + 3 * substr_count($payload, "'") + 2 >= self::MAX_BATCH_PAYLOAD_SIZE) {
+            return self::FLUSH_BATCH_PAYLOAD_TOO_LARGE;
+        }
+
         // Escape for shell usage and reject payloads that expand beyond the
         // configured safety limit before creating compression temporary files.
         try {

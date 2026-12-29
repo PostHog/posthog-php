@@ -184,9 +184,29 @@ class QueueConsumerTest extends TestCase
         $this->assertSame([], $this->queuedItems($consumer));
     }
 
-    public function testForkCurlBatchThatEscapingMakesTooLargeIsHalved(): void
+    public static function forkCurlEscapingCases(): array
     {
-        $consumer = new class ('test-key', ['batch_size' => 4]) extends ForkCurl {
+        return [
+            'over the size limit' => [
+                ['a', 'b', 'c', 'd'],
+                ['a,b,c,d payload_too_large', 'a,b', 'c,d'],
+            ],
+            // 2.4 MB once escaped, which escapeshellarg() refuses with a fatal error on Linux.
+            'over the Linux argument limit' => [
+                ['a', 'b', 'c', 'd', 'e', 'f'],
+                [
+                    'a,b,c,d,e,f payload_too_large',
+                    'a,b,c payload_too_large', 'a', 'b,c',
+                    'd,e,f payload_too_large', 'd', 'e,f',
+                ],
+            ],
+        ];
+    }
+
+    #[DataProvider('forkCurlEscapingCases')]
+    public function testForkCurlBatchThatEscapingMakesTooLargeIsHalved(array $events, array $attempts): void
+    {
+        $consumer = new class ('test-key', ['batch_size' => count($events)]) extends ForkCurl {
             public array $attempts = [];
 
             public function flushBatch($messages)
@@ -210,12 +230,12 @@ class QueueConsumerTest extends TestCase
             }
         };
 
-        // 400 KB of JSON, but shell escaping makes each apostrophe four bytes.
-        foreach (['a', 'b', 'c', 'd'] as $event) {
+        // About 100 KB of JSON each, but shell escaping makes every apostrophe four bytes.
+        foreach ($events as $event) {
             $consumer->enqueue(['properties' => ['data' => str_repeat("'", 100_000)]] + $this->message($event));
         }
 
-        $this->assertSame(['a,b,c,d payload_too_large', 'a,b', 'c,d'], $consumer->attempts);
+        $this->assertSame($attempts, $consumer->attempts);
         $this->assertSame([], $this->queuedItems($consumer));
     }
 
