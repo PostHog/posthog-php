@@ -28,12 +28,15 @@ $httpClient = new class ($mode) extends HttpClient {
             if ('exit' === $this->mode) {
                 exit(0);
             }
-            if ('suspend' === $this->mode) {
+            if (str_starts_with($this->mode, 'suspend')) {
                 Fiber::suspend();
             }
             if ('fatal-in-place' === $this->mode) {
                 // Unlike running out of memory, this does not free the variables of flush().
                 eval('interface Contract { function run(); } class Broken implements Contract {}');
+            }
+            if ('user-error' === $this->mode) {
+                @trigger_error('fatal user error', E_USER_ERROR);
             }
             ini_set('memory_limit', '16M');
             str_repeat('x', 64 * 1024 * 1024);
@@ -49,10 +52,16 @@ $client = new Client('test-key', [
     'error_tracking' => ['enabled' => true],
 ], $httpClient, null, false);
 $client->capture(['event' => 'first', 'distinctId' => 'user']);
-if ('suspend' === $mode) {
+if (str_ends_with($mode, 'user-error')) {
+    register_shutdown_function(static fn () => $client->flush());
+}
+if (str_starts_with($mode, 'suspend')) {
     // In an array, so that PHP destroys the client before the Fiber.
     $fibers = [new Fiber(static fn () => $client->flush())];
     $fibers[0]->start();
+    if ('suspend-user-error' === $mode) {
+        @trigger_error('fatal user error', E_USER_ERROR);
+    }
     exit(0);
 }
 $client->flush();

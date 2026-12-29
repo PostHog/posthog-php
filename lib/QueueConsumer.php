@@ -167,7 +167,8 @@ abstract class QueueConsumer extends Consumer
             return false;
         }
 
-        if (in_array(error_get_last()['type'] ?? null, [E_ERROR, E_CORE_ERROR, E_COMPILE_ERROR], true)) {
+        $fatalErrors = [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR];
+        if (in_array(error_get_last()['type'] ?? null, $fatalErrors, true)) {
             // A fatal error ended every flush, without running `finally` and maybe without freeing $claim.
             $this->claims = new WeakMap();
         }
@@ -177,7 +178,8 @@ abstract class QueueConsumer extends Consumer
         $claim = new \stdClass();
         $pending = $this->unclaimedEvents();
         $this->claims[$claim] = $pending;
-        $this->resetFlushTimer();
+        $this->flush_after = null;
+        $cooldown = $this->retry_cooldown_until;
 
         try {
             $success = true;
@@ -200,9 +202,12 @@ abstract class QueueConsumer extends Consumer
                 array_shift($splitSizes);
                 $success = true === $result || $tooLarge;
 
-                $this->retry_cooldown_until = self::FLUSH_BATCH_RETRYABLE_FAILURE === $result
-                    ? $this->now() + $this->maximum_backoff_duration / 1000
-                    : null;
+                if (self::FLUSH_BATCH_RETRYABLE_FAILURE === $result) {
+                    $this->retry_cooldown_until = $this->now() + $this->maximum_backoff_duration / 1000;
+                } elseif (true === $result || $this->retry_cooldown_until === $cooldown) {
+                    // Without a success, leave a cooldown that an overlapping flush has started.
+                    $this->retry_cooldown_until = null;
+                }
 
                 if ($success || self::FLUSH_BATCH_RETRYABLE_FAILURE !== $result) {
                     foreach ($batch as $key => $message) {
@@ -221,9 +226,10 @@ abstract class QueueConsumer extends Consumer
             if (count($this->claims) === 0) {
                 $this->queue = array_values($this->queue);
             }
+            if ($this->unclaimedCount() > 0) {
+                $this->startFlushTimer();
+            }
         }
-
-        $this->resetFlushTimer();
 
         return $success && !$droppedEvent;
     }
@@ -284,35 +290,41 @@ abstract class QueueConsumer extends Consumer
             return false;
         }
 
-        $wasEmpty = $count === 0;
         $this->queue[] = $item;
-
-        if ($wasEmpty) {
-            $this->resetFlushTimer();
-        }
+        $this->startFlushTimer();
 
         if ($this->flushRunning() || $this->inRetryCooldown()) {
             return true;
         }
 
-        // Captures run often, so count the unclaimed events without going through the queue.
-        $waiting = count($this->queue);
-        foreach ($this->claims as $claimed) {
-            $waiting -= count($claimed);
-        }
-
-        if ($this->flush_interval === 0.0 || $waiting >= $this->batch_size || $this->flushIntervalElapsed()) {
+        if (
+            $this->flush_interval === 0.0
+            || $this->unclaimedCount() >= $this->batch_size
+            || $this->flushIntervalElapsed()
+        ) {
             return $this->flush(); // return ->flush() result: true on success
         }
 
         return true;
     }
 
-    private function resetFlushTimer(): void
+    /** Start the interval for unclaimed events, unless it is already running. */
+    private function startFlushTimer(): void
     {
-        $this->flush_after = count($this->queue) > 0 && $this->flush_interval > 0
-            ? $this->now() + $this->flush_interval
-            : null;
+        if ($this->flush_interval > 0) {
+            $this->flush_after ??= $this->now() + $this->flush_interval;
+        }
+    }
+
+    /** Captures run often, so this counts the unclaimed events without going through the queue. */
+    private function unclaimedCount(): int
+    {
+        $count = count($this->queue);
+        foreach ($this->claims as $claimed) {
+            $count -= count($claimed);
+        }
+
+        return $count;
     }
 
     /** @return array<int, mixed> Queued events that no running flush has claimed, by queue key. */
@@ -336,7 +348,11 @@ abstract class QueueConsumer extends Consumer
         // A claim can also belong to a flush suspended in another Fiber, which must not block this one.
         $frames = debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS);
         foreach (array_slice($frames, 2) as $frame) {
-            if (($frame['object'] ?? null) === $this && $frame['function'] === 'flush') {
+            if (
+                ($frame['object'] ?? null) === $this
+                && ($frame['class'] ?? null) === self::class // A subclass may wrap flush()
+                && $frame['function'] === 'flush'
+            ) {
                 return true;
             }
         }
