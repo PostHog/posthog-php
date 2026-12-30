@@ -265,6 +265,33 @@ class FeatureFlagTest extends TestCase
         }
     }
 
+    public function testFlagsRequestBacksOffThreeHundredThenSixHundredMilliseconds(): void
+    {
+        $this->http_client = new MockedHttpClient("app.posthog.com");
+        $this->http_client->setFlagsEndpointResponseQueue([
+            ['response' => [], 'responseCode' => 502, 'curlErrno' => 0],
+            ['response' => [], 'responseCode' => 502, 'curlErrno' => 0],
+            ['response' => MockedResponses::FLAGS_RESPONSE, 'responseCode' => 200, 'curlErrno' => 0],
+        ]);
+        $this->client = new Client(
+            self::FAKE_API_KEY,
+            [
+                "debug" => true,
+                "feature_flag_request_max_retries" => 2,
+            ],
+            $this->http_client,
+            null
+        );
+
+        $started = hrtime(true);
+        $response = $this->client->flags('user-id');
+        $elapsedMs = (hrtime(true) - $started) / 1e6;
+
+        $this->assertTrue($response['featureFlags']['simpleFlag']);
+        $this->assertCount(3, $this->http_client->calls);
+        $this->assertGreaterThanOrEqual(900, $elapsedMs);
+    }
+
     #[DataProvider('retryableFlagsStatusCodes')]
     public function testFlagsRequestStopsAfterExhaustingHttp502And504Retries(int $statusCode): void
     {
