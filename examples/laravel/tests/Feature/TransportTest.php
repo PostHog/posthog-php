@@ -19,7 +19,7 @@ final class TransportTest extends TestCase
         $http = $this->createStub(HttpClient::class);
         $http->method('sendRequest')->willReturnCallback(function ($path, $payload) use (&$requests): HttpResponse {
             $requests[] = ['path' => $path, 'body' => json_decode($payload, true, flags: JSON_THROW_ON_ERROR)];
-            return new HttpResponse($path === '/flags/?v=2' ? json_encode([
+            return new HttpResponse($path === '/flags/?v=4' ? json_encode([
                 'flags' => [
                     'demo-checkout' => ['enabled' => true, 'variant' => null],
                     'demo-layout' => ['enabled' => true, 'variant' => 'compact'],
@@ -29,7 +29,7 @@ final class TransportTest extends TestCase
         });
         $this->useClient($http);
         $this->post('/demo/flags')->assertRedirect('/')->assertSessionHas('result.variant', 'compact');
-        $flagRequests = array_values(array_filter($requests, fn ($request) => $request['path'] === '/flags/?v=2'));
+        $flagRequests = array_values(array_filter($requests, fn ($request) => $request['path'] === '/flags/?v=4'));
         self::assertCount(1, $flagRequests);
         self::assertTrue($flagRequests[0]['body']['geoip_disable']);
         $events = array_merge(...array_map(
@@ -57,14 +57,14 @@ final class TransportTest extends TestCase
         $http = $this->createStub(HttpClient::class);
         $http->method('sendRequest')->willReturnCallback(function ($path) use (&$requests): HttpResponse {
             $requests[] = $path;
-            return new HttpResponse($path === '/flags/?v=2' ? json_encode(['flags' => [
+            return new HttpResponse($path === '/flags/?v=4' ? json_encode(['flags' => [
                 'demo-checkout' => ['enabled' => true, 'variant' => null],
                 'demo-layout' => ['enabled' => true, 'variant' => 'compact'],
             ]]) : '{}', 200);
         });
         $this->useClient($http);
         $response = $this->post('/demo/pennant')->assertRedirect('/');
-        self::assertCount($localOnly ? 0 : 1, array_filter($requests, fn ($path) => $path === '/flags/?v=2'));
+        self::assertCount($localOnly ? 0 : 1, array_filter($requests, fn ($path) => $path === '/flags/?v=4'));
         if ($localOnly) {
             $response->assertSessionHas('result.skipped', true)
                 ->assertSessionHas('result.reason', 'Use the native flags form for local-only evaluation.');
@@ -87,7 +87,7 @@ final class TransportTest extends TestCase
         $this->useClient($http);
         $this->post('/demo/flags')->assertRedirect('/')->assertSessionHas('result.keys', []);
         $this->post('/demo/flush')->assertRedirect('/')->assertSessionHas('result.flushed', false);
-        self::assertContains('/flags/?v=2', $paths);
+        self::assertContains('/flags/?v=4', $paths);
         self::assertContains('/batch/', $paths);
         $outage = false;
         self::assertTrue(PostHog::flush());

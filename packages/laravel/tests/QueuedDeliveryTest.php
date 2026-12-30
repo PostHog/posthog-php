@@ -252,7 +252,7 @@ class QueuedDeliveryTest extends TestCase
         $manager = $this->app->make(PostHog::class);
         $http = $this->createMock(HttpClient::class);
         $http->expects($this->once())->method('sendRequest')->willReturnCallback(function ($path) {
-            $this->assertSame('/flags/?v=2', $path);
+            $this->assertSame('/flags/?v=4', $path);
             return new HttpResponse('{"flags":{"beta":{"enabled":true,"variant":null}}}', 200);
         });
         $manager->client()->httpClient = $http;

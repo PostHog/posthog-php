@@ -1,5 +1,6 @@
 <?php
 
+// phpcs:disable PSR1.Files.SideEffects,Generic.Files.LineLength
 namespace PostHog\Test;
 
 // comment out below to print all logs instead of failing tests
@@ -17,8 +18,9 @@ use PostHog\Test\Assets\MockedResponses;
 class FeatureFlagTest extends TestCase
 {
     use ClockMockTrait;
+    use ErrorLogAssertionsTrait;
 
-    const FAKE_API_KEY = "random_key";
+    private const FAKE_API_KEY = "random_key";
 
     private $http_client;
     private $client;
@@ -40,12 +42,6 @@ class FeatureFlagTest extends TestCase
         // Reset the errorMessages array before each test
         global $errorMessages;
         $errorMessages = [];
-    }
-
-    public function checkEmptyErrorLogs(): void
-    {
-        global $errorMessages;
-        $this->assertTrue(empty($errorMessages), "Error logs are not empty: " . implode("\n", $errorMessages));
     }
 
     private function assertAndStripBatchUuid(int $callIndex): void
@@ -125,7 +121,7 @@ class FeatureFlagTest extends TestCase
         $this->assertTrue($response['featureFlags']['simpleFlag']);
         $this->assertCount(3, $this->http_client->calls);
         foreach ($this->http_client->calls as $call) {
-            $this->assertSame('/flags/?v=2', $call['path']);
+            $this->assertSame('/flags/?v=4', $call['path']);
             $this->assertEquals(["timeout" => 3000, "shouldRetry" => false], $call['requestOptions']);
         }
     }
@@ -234,7 +230,7 @@ class FeatureFlagTest extends TestCase
             'flags' => [],
         ], $this->client->flags('user-id'));
         $this->assertCount(1, $this->http_client->calls);
-        $this->assertSame('/flags/?v=2', $this->http_client->calls[0]['path']);
+        $this->assertSame('/flags/?v=4', $this->http_client->calls[0]['path']);
     }
 
     #[DataProvider('retryableFlagsStatusCodes')]
@@ -260,7 +256,7 @@ class FeatureFlagTest extends TestCase
         $this->assertTrue($response['featureFlags']['simpleFlag']);
         $this->assertCount(2, $this->http_client->calls);
         foreach ($this->http_client->calls as $call) {
-            $this->assertSame('/flags/?v=2', $call['path']);
+            $this->assertSame('/flags/?v=4', $call['path']);
             $this->assertEquals(["timeout" => 3000, "shouldRetry" => false], $call['requestOptions']);
         }
     }
@@ -293,7 +289,7 @@ class FeatureFlagTest extends TestCase
         ], $this->client->flags('user-id'));
         $this->assertCount(3, $this->http_client->calls);
         foreach ($this->http_client->calls as $call) {
-            $this->assertSame('/flags/?v=2', $call['path']);
+            $this->assertSame('/flags/?v=4', $call['path']);
             $this->assertEquals(["timeout" => 3000, "shouldRetry" => false], $call['requestOptions']);
         }
     }
@@ -341,7 +337,7 @@ class FeatureFlagTest extends TestCase
                     "requestOptions" => array("includeEtag" => true),
                 ),
                 1 => array(
-                    "path" => "/flags/?v=2",
+                    "path" => "/flags/?v=4",
                     "payload" => sprintf('{"api_key":"%s","distinct_id":"user-id","groups":{},"person_properties":{},"group_properties":{},"geoip_disable":false,"flag_keys_to_evaluate":["having_fun"]}', self::FAKE_API_KEY),
                     "extraHeaders" => array(0 => 'User-Agent: posthog-php/' . PostHog::VERSION),
                     "requestOptions" => array("timeout" => 3000, "shouldRetry" => false),
@@ -362,7 +358,7 @@ class FeatureFlagTest extends TestCase
                 $this->http_client->calls,
                 array(
                 0 => array(
-                    "path" => "/flags/?v=2",
+                    "path" => "/flags/?v=4",
                     "payload" => sprintf('{"api_key":"%s","distinct_id":"user-id","groups":{},"person_properties":{},"group_properties":{},"geoip_disable":false,"flag_keys_to_evaluate":["simple-test"]}', self::FAKE_API_KEY),
                     "extraHeaders" => array(0 => 'User-Agent: posthog-php/' . PostHog::VERSION),
                         "requestOptions" => array("timeout" => 3000, "shouldRetry" => false),
@@ -386,7 +382,7 @@ class FeatureFlagTest extends TestCase
         $this->assertEquals(
             [
                 [
-                    "path" => "/flags/?v=2",
+                    "path" => "/flags/?v=4",
                     "payload" => sprintf('{"api_key":"%s","distinct_id":"user-id","groups":{},"person_properties":{},"group_properties":{},"geoip_disable":false,"flag_keys_to_evaluate":["simple-test"]}', self::FAKE_API_KEY),
                     "extraHeaders" => [0 => 'User-Agent: posthog-php/' . PostHog::VERSION],
                     "requestOptions" => ["timeout" => 3000, "shouldRetry" => false],
@@ -413,7 +409,7 @@ class FeatureFlagTest extends TestCase
                     "requestOptions" => array("includeEtag" => true),
                 ),
                 1 => array(
-                    "path" => "/flags/?v=2",
+                    "path" => "/flags/?v=4",
                     "payload" => sprintf(
                         '{"api_key":"%s","distinct_id":"user-id","groups":{"company":"id:5"},"person_properties":{},"group_properties":{"company":{"$group_key":"id:5"}},"geoip_disable":false,"flag_keys_to_evaluate":["having_fun"]}',
                         self::FAKE_API_KEY
@@ -441,7 +437,7 @@ class FeatureFlagTest extends TestCase
                     "requestOptions" => array("includeEtag" => true),
                 ),
                 1 => array(
-                    "path" => "/flags/?v=2",
+                    "path" => "/flags/?v=4",
                     "payload" => sprintf('{"api_key":"%s","distinct_id":"user-id","groups":{},"person_properties":{},"group_properties":{},"geoip_disable":false,"flag_keys_to_evaluate":["multivariate-test"]}', self::FAKE_API_KEY),
                     "extraHeaders" => array(0 => 'User-Agent: posthog-php/' . PostHog::VERSION),
                     "requestOptions" => array("timeout" => 3000, "shouldRetry" => false),
@@ -462,7 +458,7 @@ class FeatureFlagTest extends TestCase
                 $this->http_client->calls,
                 array(
                 0 => array(
-                    "path" => "/flags/?v=2",
+                    "path" => "/flags/?v=4",
                     "payload" => sprintf('{"api_key":"%s","distinct_id":"user-id","groups":{},"person_properties":{},"group_properties":{},"geoip_disable":false,"flag_keys_to_evaluate":["multivariate-test"]}', self::FAKE_API_KEY),
                     "extraHeaders" => array(0 => 'User-Agent: posthog-php/' . PostHog::VERSION),
                     "requestOptions" => array("timeout" => 3000, "shouldRetry" => false),
@@ -662,7 +658,7 @@ class FeatureFlagTest extends TestCase
                     "requestOptions" => array("includeEtag" => true),
                 ),
                 1 => array(
-                    "path" => "/flags/?v=2",
+                    "path" => "/flags/?v=4",
                     "payload" => sprintf(
                         '{"api_key":"%s","distinct_id":"user-id","groups":{"company":"id:5"},"person_properties":{},"group_properties":{"company":{"$group_key":"id:5"}},"geoip_disable":false,"flag_keys_to_evaluate":["multivariate-test"]}',
                         self::FAKE_API_KEY
@@ -910,7 +906,7 @@ class FeatureFlagTest extends TestCase
         $this->assertEquals('simple-flag', $result->getKey());
         $this->assertTrue($result->isEnabled());
 
-        // Verify no decide (/flags/?v=2) call was made
+        // Verify no decide (/flags/?v=4) call was made
         foreach ($this->http_client->calls as $call) {
             $this->assertFalse(str_starts_with($call['path'], '/flags/?'), 'Expected no decide call for local evaluation');
         }
@@ -945,7 +941,7 @@ class FeatureFlagTest extends TestCase
 
         $this->assertNull($result);
 
-        // Verify no decide (/flags/?v=2) call was made
+        // Verify no decide (/flags/?v=4) call was made
         foreach ($this->http_client->calls as $call) {
             $this->assertFalse(str_starts_with($call['path'], '/flags/?'), 'Expected no decide call for local evaluation only');
         }

@@ -181,7 +181,7 @@ class Controller:
                 "sdk_name": f"posthog-php-{os.environ.get('POSTHOG_CONSUMER', 'lib_curl')}",
                 "sdk_version": self.version,
                 "adapter_version": "1.0.0",
-                "capabilities": ["capture_v0", "encoding_gzip"],
+                "capabilities": ["capture_v0", "encoding_gzip", "flags_response_v4", "feature_flag_payloads"],
             }
         if method == "POST" and path == "/reset":
             self.reset()

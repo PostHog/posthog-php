@@ -355,7 +355,7 @@ class PennantTest extends TestCase
             $expectedIdentity,
             $extraFlags,
         ) {
-            $this->assertSame('/flags/?v=2', $path);
+            $this->assertSame('/flags/?v=4', $path);
             $id = json_decode($payload, true)['distinct_id'];
             if ($expectedIdentity !== null) {
                 $this->assertSame($expectedIdentity, $id);

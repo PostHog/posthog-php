@@ -9,6 +9,8 @@ use PostHog\Consumer\ForkCurl;
 use PostHog\Consumer\LibCurl;
 use PostHog\Consumer\NoOp;
 use PostHog\Consumer\Socket;
+use PostHog\Internal\FlagRecord;
+use PostHog\Internal\FlagsResponse;
 use PostHog\Internal\KnownAbsentKeys;
 use Symfony\Component\Clock\Clock;
 use Throwable;
@@ -126,7 +128,7 @@ class Client implements FeatureFlagEvaluationsHost
     private $featureFlagsRequestTimeout;
 
     /**
-     * Maximum number of retries for /flags/?v=2 transient network errors.
+     * Maximum number of retries for /flags/?v=4 transient network errors.
      * Defaults to 1. Set to 0 to disable feature flag request retries.
      *
      * @var integer
@@ -199,6 +201,9 @@ class Client implements FeatureFlagEvaluationsHost
      * @var bool
      */
     private $minimalFlagCalledEvents;
+
+    /** @var bool Whether this client has logged that /flags sent records without typed values. */
+    private bool $loggedFlagsWithoutTypedValues = false;
 
     /**
      * @var FlagDefinitionCacheProvider|null External shared cache provider for flag definitions.
@@ -276,7 +281,7 @@ class Client implements FeatureFlagEvaluationsHost
      * or inherits `timeout` for other consumers. Direct flag evaluation requests instead use
      * `feature_flag_request_timeout_ms`.
      *
-     * Feature flag requests to `/flags/?v=2` retry transient curl/network errors and HTTP 502/504.
+     * Feature flag requests to `/flags/?v=4` retry transient curl/network errors and HTTP 502/504.
      * `feature_flag_request_max_retries` defaults to 1; set it to 0 to disable these retries.
      * `disableGeoip` defaults to false for compatibility with existing releases. It applies to events
      * and remote flag evaluation. Per-call options override this setting; false allows GeoIP enrichment.
@@ -1176,7 +1181,7 @@ class Client implements FeatureFlagEvaluationsHost
 
         if (!$flagWasEvaluatedLocally && !$onlyEvaluateLocally) {
             try {
-                $response = $this->requestFlags(
+                $flagsResponse = $this->requestFlags(
                     $distinctId,
                     $groups,
                     $personProperties,
@@ -1187,6 +1192,8 @@ class Client implements FeatureFlagEvaluationsHost
                     $groupPropertyKeysKnownAbsent,
                     $deviceId
                 );
+                $record = $flagsResponse->records[$key] ?? null;
+                $response = $flagsResponse->body;
                 $errors = [];
 
                 if (isset($response['errorsWhileComputingFlags']) && $response['errorsWhileComputingFlags']) {
@@ -1195,15 +1202,12 @@ class Client implements FeatureFlagEvaluationsHost
 
                 $requestId = isset($response['requestId']) ? $response['requestId'] : null;
                 $evaluatedAt = isset($response['evaluatedAt']) ? $response['evaluatedAt'] : null;
-                $rawFlag = $response['flags'][$key] ?? null;
-                $flagDetail = ($rawFlag !== null && !($rawFlag['failed'] ?? false))
-                    ? $rawFlag
-                    : null;
+                $flagDetail = $record?->failed ? null : $record;
                 $featureFlags = $response['featureFlags'] ?? [];
                 if (array_key_exists($key, $featureFlags)) {
                     $result = $featureFlags[$key];
                 } else {
-                    $errors[] = ($rawFlag['failed'] ?? false)
+                    $errors[] = $record?->failed
                         ? 'evaluation_failed'
                         : FeatureFlagError::FLAG_MISSING;
                     $result = null;
@@ -1211,8 +1215,14 @@ class Client implements FeatureFlagEvaluationsHost
 
                 // Extract payload from response
                 $rawPayload = $response['featureFlagPayloads'][$key] ?? null;
-                if ($rawPayload !== null) {
-                    $payload = json_decode($rawPayload, true);
+                $payload = self::decodeFlagPayload($rawPayload);
+
+                if ($record?->isUnreadable()) {
+                    // The flag reads as disabled, and the event reports what a failed request does.
+                    $flagDetail = null;
+                    $errors = [FeatureFlagError::UNKNOWN_ERROR];
+                    $requestId = null;
+                    $evaluatedAt = null;
                 }
 
                 if (!empty($errors)) {
@@ -1252,7 +1262,7 @@ class Client implements FeatureFlagEvaluationsHost
             if ($flagWasEvaluatedLocally) {
                 $hasExperiment = $localFlagDefinition['has_experiment'] ?? null;
             } else {
-                $hasExperiment = $flagDetail['metadata']['has_experiment'] ?? null;
+                $hasExperiment = $flagDetail?->hasExperiment;
             }
 
             $properties = [
@@ -1273,9 +1283,9 @@ class Client implements FeatureFlagEvaluationsHost
             }
 
             if (!is_null($flagDetail)) {
-                $properties['$feature_flag_id'] = $flagDetail['metadata']['id'];
-                $properties['$feature_flag_version'] = $flagDetail['metadata']['version'];
-                $properties['$feature_flag_reason'] = $flagDetail['reason']['description'];
+                $properties['$feature_flag_id'] = $flagDetail->id;
+                $properties['$feature_flag_version'] = $flagDetail->version;
+                $properties['$feature_flag_reason'] = $flagDetail->reasonDescription;
             }
 
             if (!is_null($featureFlagError)) {
@@ -1516,7 +1526,7 @@ class Client implements FeatureFlagEvaluationsHost
 
         if ($fallbackToFlags && !$onlyEvaluateLocally) {
             try {
-                $featureFlags = $this->fetchFlagsResponse(
+                $flagsResponse = $this->fetchFlagsResponse(
                     $distinctId,
                     $groups,
                     $personProperties,
@@ -1524,8 +1534,14 @@ class Client implements FeatureFlagEvaluationsHost
                     $personPropertyKeysKnownAbsent,
                     $groupPropertyKeysKnownAbsent,
                     $deviceId
-                )['featureFlags'] ?? [];
-                $response = array_merge($response, $featureFlags);
+                );
+                foreach ($flagsResponse->body['featureFlags'] ?? [] as $key => $value) {
+                    $unreadable = ($flagsResponse->records[$key] ?? null)?->isUnreadable();
+                    // A record that could not be read does not replace a locally evaluated value.
+                    if (!$unreadable || !array_key_exists($key, $response)) {
+                        $response[$key] = $value;
+                    }
+                }
             } catch (Exception $e) {
                 error_log("[PostHog][Client] Unable to get feature variants:" . $e->getMessage());
             }
@@ -1717,7 +1733,7 @@ class Client implements FeatureFlagEvaluationsHost
 
         if ($shouldHitRemote) {
             try {
-                $response = $this->requestFlags(
+                $flagsResponse = $this->requestFlags(
                     $distinctId,
                     $groups,
                     $personProperties,
@@ -1728,52 +1744,31 @@ class Client implements FeatureFlagEvaluationsHost
                     $groupPropertyKeysKnownAbsent,
                     $deviceId
                 );
+                $response = $flagsResponse->body;
 
                 $requestId = $response['requestId'] ?? null;
                 $evaluatedAt = isset($response['evaluatedAt']) && is_int($response['evaluatedAt'])
                     ? $response['evaluatedAt']
                     : null;
                 $errorsWhileComputing = (bool) ($response['errorsWhileComputingFlags'] ?? false);
-                $remoteFlags = $response['flags'] ?? [];
 
-                foreach ($remoteFlags as $key => $flagDetail) {
-                    if (!is_string($key) || $key === '' || isset($records[$key])) {
+                foreach ($flagsResponse->records as $key => $record) {
+                    if (!is_string($key) || $key === '' || isset($records[$key]) || $record->failed) {
                         continue;
-                    }
-                    if (!is_array($flagDetail) || ($flagDetail['failed'] ?? false)) {
-                        continue;
-                    }
-
-                    $variant = $flagDetail['variant'] ?? null;
-                    $enabled = (bool) ($flagDetail['enabled'] ?? false);
-                    // Payloads come down as JSON strings, but defensively handle pre-decoded
-                    // values too (some clients/middleware may deserialize transparently).
-                    $rawPayload = $flagDetail['metadata']['payload'] ?? null;
-                    if ($rawPayload === null) {
-                        $payload = null;
-                    } elseif (is_string($rawPayload)) {
-                        $payload = json_decode($rawPayload, true);
-                    } else {
-                        $payload = $rawPayload;
                     }
 
                     $records[$key] = new EvaluatedFlagRecord(
                         key: $key,
-                        enabled: $enabled,
-                        variant: is_string($variant) ? $variant : null,
-                        payload: $payload,
-                        id: isset($flagDetail['metadata']['id'])
-                            ? (int) $flagDetail['metadata']['id']
-                            : null,
-                        version: isset($flagDetail['metadata']['version'])
-                            ? (int) $flagDetail['metadata']['version']
-                            : null,
-                        reason: $flagDetail['reason']['description'] ?? null,
+                        enabled: $record->enabled,
+                        variant: $record->variant,
+                        payload: self::decodeFlagPayload($record->payload),
+                        id: $record->id,
+                        version: $record->version,
+                        reason: $record->reasonDescription,
                         locallyEvaluated: false,
-                        hasExperiment: isset($flagDetail['metadata']['has_experiment'])
-                            ? (bool) $flagDetail['metadata']['has_experiment']
-                            : null,
+                        hasExperiment: $record->hasExperiment,
                     );
+                    FlagRecord::keepFor($records[$key], $record);
                 }
             } catch (HttpException $e) {
                 if ($e->getErrorType() === HttpException::QUOTA_LIMITED) {
@@ -1887,13 +1882,8 @@ class Client implements FeatureFlagEvaluationsHost
     private function localFlagPayload(array $flag, bool|string $value): mixed
     {
         $payloadKey = is_string($value) ? $value : ($value ? 'true' : 'false');
-        $rawPayload = $flag['filters']['payloads'][$payloadKey] ?? null;
-        if ($rawPayload === null) {
-            return null;
-        }
 
-        // Payloads come down as JSON strings, but defensively handle pre-decoded values too.
-        return is_string($rawPayload) ? json_decode($rawPayload, true) : $rawPayload;
+        return self::decodeFlagPayload($flag['filters']['payloads'][$payloadKey] ?? null);
     }
 
     /**
@@ -2005,7 +1995,7 @@ class Client implements FeatureFlagEvaluationsHost
             $personPropertyKeysKnownAbsent,
             $groupPropertyKeysKnownAbsent
         );
-        return $response['featureFlags'] ?? [];
+        return $response->body['featureFlags'] ?? [];
     }
 
     /**
@@ -2016,7 +2006,6 @@ class Client implements FeatureFlagEvaluationsHost
      * @param list<string>|null $personPropertyKeysKnownAbsent
      * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent
      * @param string|null $deviceId Sent as the top-level device_id when non-empty.
-     * @return array<string, mixed> Feature flags response.
      */
     private function fetchFlagsResponse(
         string $distinctId,
@@ -2026,7 +2015,7 @@ class Client implements FeatureFlagEvaluationsHost
         ?array $personPropertyKeysKnownAbsent = null,
         ?array $groupPropertyKeysKnownAbsent = null,
         ?string $deviceId = null
-    ): array {
+    ): FlagsResponse {
         try {
             return $this->requestFlags(
                 $distinctId,
@@ -2041,7 +2030,7 @@ class Client implements FeatureFlagEvaluationsHost
             );
         } catch (HttpException $e) {
             error_log('[PostHog][Client] Unable to fetch feature flags: ' . $e->getMessage());
-            return $this->emptyFlagsResponse();
+            return FlagsResponse::empty();
         }
     }
 
@@ -2498,18 +2487,16 @@ class Client implements FeatureFlagEvaluationsHost
     }
 
     /**
-     * Normalize feature flags response to ensure consistent format.
-     * Decodes JSON, checks for quota limits, and transforms v4 to v3 format.
+     * Read a /flags response body and check it for quota limits.
      *
      * @param string $response The raw JSON response
-     * @return array The normalized response
      * @throws HttpException On invalid JSON or quota limit
      */
-    private function normalizeFeatureFlags(string $response): array
+    private function readFlagsResponse(string $response): FlagsResponse
     {
-        $decoded = json_decode($response, true);
+        $flagsResponse = FlagsResponse::fromJson($response);
 
-        if (!is_array($decoded)) {
+        if ($flagsResponse === null) {
             throw new HttpException(
                 HttpException::API_ERROR,
                 0,
@@ -2518,11 +2505,8 @@ class Client implements FeatureFlagEvaluationsHost
         }
 
         // Check for quota limit in response body
-        if (
-            isset($decoded['quotaLimited'])
-            && is_array($decoded['quotaLimited'])
-            && in_array('feature_flags', $decoded['quotaLimited'])
-        ) {
+        $quotaLimited = $flagsResponse->body['quotaLimited'] ?? null;
+        if (is_array($quotaLimited) && in_array('feature_flags', $quotaLimited)) {
             throw new HttpException(
                 HttpException::QUOTA_LIMITED,
                 0,
@@ -2530,29 +2514,15 @@ class Client implements FeatureFlagEvaluationsHost
             );
         }
 
-        if (isset($decoded['flags']) && !empty($decoded['flags'])) {
-            // This is a v4 response, we need to transform it to a v3 response for backwards compatibility
-            $transformedFlags = [];
-            $transformedPayloads = [];
-            foreach ($decoded['flags'] as $key => $flag) {
-                // Skip flags that failed evaluation to avoid overwriting cached values
-                if (isset($flag['failed']) && $flag['failed']) {
-                    continue;
-                }
-                if ($flag['variant'] !== null) {
-                    $transformedFlags[$key] = $flag['variant'];
-                } else {
-                    $transformedFlags[$key] = $flag['enabled'] ?? false;
-                }
-                if (isset($flag['metadata']['payload'])) {
-                    $transformedPayloads[$key] = $flag['metadata']['payload'];
-                }
-            }
-            $decoded['featureFlags'] = $transformedFlags;
-            $decoded['featureFlagPayloads'] = $transformedPayloads;
+        if ($this->debug && $flagsResponse->withoutTypedValues && !$this->loggedFlagsWithoutTypedValues) {
+            $this->loggedFlagsWithoutTypedValues = true;
+            error_log(
+                '[PostHog][Client] The /flags response has no typed flag values, so the server may not support '
+                . '/flags?v=4. Its flags are read as config version 1.'
+            );
         }
 
-        return $decoded;
+        return $flagsResponse;
     }
 
     /**
@@ -2590,17 +2560,16 @@ class Client implements FeatureFlagEvaluationsHost
                 $flagKeys,
                 $personPropertyKeysKnownAbsent,
                 $groupPropertyKeysKnownAbsent
-            );
+            )->legacyBody();
         } catch (HttpException $e) {
             error_log('[PostHog][Client] Unable to fetch feature flags: ' . $e->getMessage());
-            return $this->emptyFlagsResponse();
+            return FlagsResponse::empty()->body;
         }
     }
 
     /**
      * @param list<string>|null $personPropertyKeysKnownAbsent
      * @param array<string, list<string>>|null $groupPropertyKeysKnownAbsent
-     * @return array<string, mixed>
      * @throws HttpException On network errors, API errors, or quota limits.
      * @throws InvalidArgumentException When a known-absent list is invalid.
      */
@@ -2614,10 +2583,10 @@ class Client implements FeatureFlagEvaluationsHost
         ?array $personPropertyKeysKnownAbsent = null,
         ?array $groupPropertyKeysKnownAbsent = null,
         ?string $deviceId = null
-    ): array {
+    ): FlagsResponse {
         KnownAbsentKeys::assertValid($personPropertyKeysKnownAbsent, $groupPropertyKeysKnownAbsent);
         if ($this->isDisabled()) {
-            return $this->emptyFlagsResponse();
+            return FlagsResponse::empty();
         }
 
         $payload = array(
@@ -2681,9 +2650,9 @@ class Client implements FeatureFlagEvaluationsHost
             );
         }
 
-        $response = $this->normalizeFeatureFlags($httpResponse->getResponse());
-        // Only gated projects receive the field on v2 responses, so absence means off.
-        $this->minimalFlagCalledEvents = ($response['minimalFlagCalledEvents'] ?? null) === true;
+        $response = $this->readFlagsResponse($httpResponse->getResponse());
+        // Only gated projects receive the field, so absence means off.
+        $this->minimalFlagCalledEvents = ($response->body['minimalFlagCalledEvents'] ?? null) === true;
 
         return $response;
     }
@@ -2699,7 +2668,7 @@ class Client implements FeatureFlagEvaluationsHost
 
         while (true) {
             $httpResponse = $this->httpClient->sendRequest(
-                '/flags/?v=2',
+                '/flags/?v=4',
                 $requestPayload,
                 [
                     // Send user agent in the form of {library_name}/{library_version} as per RFC 7231.
@@ -2747,14 +2716,12 @@ class Client implements FeatureFlagEvaluationsHost
         return in_array($statusCode, [502, 504], true);
     }
 
-    /** @return array{featureFlags: array<string, mixed>, featureFlagPayloads: array<string, mixed>, flags: array<string, mixed>} */
-    private function emptyFlagsResponse(): array
+    /**
+     * Payloads come down as JSON strings, but some middleware may already have decoded them.
+     */
+    private static function decodeFlagPayload(mixed $payload): mixed
     {
-        return [
-            'featureFlags' => [],
-            'featureFlagPayloads' => [],
-            'flags' => [],
-        ];
+        return is_string($payload) ? json_decode($payload, true) : $payload;
     }
 
     /**

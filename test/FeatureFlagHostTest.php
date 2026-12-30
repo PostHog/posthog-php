@@ -63,7 +63,7 @@ class FeatureFlagHostTest extends TestCase
                 $requests[0]['requestLine'],
             );
             self::assertSame('Bearer test-secret', $requests[0]['headers']['authorization']);
-            self::assertSame('POST /flags/?v=2 HTTP/1.1', $requests[1]['requestLine']);
+            self::assertSame('POST /flags/?v=4 HTTP/1.1', $requests[1]['requestLine']);
             $evaluation = json_decode($requests[1]['body'], true, 512, JSON_THROW_ON_ERROR);
             self::assertSame('test-key', $evaluation['api_key']);
             self::assertSame('test-visitor', $evaluation['distinct_id']);

@@ -43,7 +43,7 @@ class MockedHttpClient extends \PostHog\HttpClient
         ?Closure $errorHandler = null,
         int $curlTimeoutMilliseconds = 750,
         array $flagEndpointResponse = [],
-        array $flagsEndpointResponse = [],
+        array|string $flagsEndpointResponse = [],
         ?string $flagEndpointEtag = null,
         int $flagEndpointResponseCode = 200,
         int $flagsEndpointResponseCode = 200,
@@ -146,7 +146,7 @@ class MockedHttpClient extends \PostHog\HttpClient
             );
         }
 
-        // Decide endpoint: /flags/?v=2
+        // Decide endpoint: /flags/?v=4
         if (str_starts_with($path, "/flags/?")) {
             if ($this->flagsEndpointResponseQueue !== null && !empty($this->flagsEndpointResponseQueue)) {
                 $nextResponse = array_shift($this->flagsEndpointResponseQueue);
@@ -158,7 +158,10 @@ class MockedHttpClient extends \PostHog\HttpClient
             }
 
             return new HttpResponse(
-                json_encode($this->flagsEndpointResponse),
+                // A string is sent as is, for JSON that a PHP array cannot express.
+                is_string($this->flagsEndpointResponse)
+                    ? $this->flagsEndpointResponse
+                    : json_encode($this->flagsEndpointResponse),
                 $this->flagsEndpointResponseCode,
                 null,
                 $this->flagsEndpointCurlErrno

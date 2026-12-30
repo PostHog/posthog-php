@@ -43,5 +43,5 @@
         "shouldRetry": false,
         "timeout": 3000
     },
-    "path": "/flags/?v=2"
+    "path": "/flags/?v=4"
 }

@@ -1675,7 +1675,7 @@ class PostHogTest extends TestCase
                     "requestOptions" => array("includeEtag" => true),
                 ),
                 1 => array(
-                    "path" => "/flags/?v=2",
+                    "path" => "/flags/?v=4",
                     "payload" => sprintf(
                         '{"api_key":"%s","distinct_id":"some_id"'
                         . ',"groups":{"company":"id:5","instance":"app.posthog.com"}'
@@ -1708,7 +1708,7 @@ class PostHogTest extends TestCase
             $this->http_client->calls,
             array(
                 0 => array(
-                    "path" => "/flags/?v=2",
+                    "path" => "/flags/?v=4",
                     "payload" => sprintf(
                         '{"api_key":"%s","distinct_id":"some_id"'
                         . ',"groups":{"company":"id:5","instance":"app.posthog.com"}'
@@ -1732,7 +1732,7 @@ class PostHogTest extends TestCase
             $this->http_client->calls,
             array(
                 0 => array(
-                    "path" => "/flags/?v=2",
+                    "path" => "/flags/?v=4",
                     "payload" => sprintf(
                         '{"api_key":"%s","distinct_id":"some_id"'
                         . ',"groups":{"company":"id:5"}'
@@ -1761,7 +1761,7 @@ class PostHogTest extends TestCase
             $this->http_client->calls,
             array(
                 0 => array(
-                    "path" => "/flags/?v=2",
+                    "path" => "/flags/?v=4",
                     "payload" => sprintf(
                         '{"api_key":"%s","distinct_id":"some_id"'
                         . ',"groups":{"company":"id:5","instance":"app.posthog.com"}'
