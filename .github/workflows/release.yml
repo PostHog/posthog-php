@@ -12,6 +12,11 @@ on:
         required: false
         type: string
         default: ""
+      allow_untagged:
+        description: "Abandon an unfinished release on main; needs a pending change intent that bumps it (see RELEASING.md)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -48,11 +53,25 @@ jobs:
           runtime: node@24
           install: false
 
+      # Uses the current main, because re-running an old trigger commit would miss the version bump.
+      - name: Check for an unfinished release
+        env:
+          ALLOW_UNTAGGED: ${{ inputs.allow_untagged && '--allow-untagged' || '' }}
+        run: |
+          set -euo pipefail
+          git worktree add --quiet --detach "$RUNNER_TEMP/main" origin/main
+          cd "$RUNNER_TEMP/main"
+          node scripts/release-state.cjs check-previous --state "$RUNNER_TEMP/unfinished.json" ${ALLOW_UNTAGGED:+"$ALLOW_UNTAGGED"}
+
       - name: Check for change intents
         id: check
         env:
           TRIGGER_SHA: ${{ github.sha }}
         run: bash scripts/check-release-changes.sh
+
+      # The previous step applied the pending version bumps to this checkout.
+      - name: Check that abandoned versions are bumped
+        run: node scripts/release-state.cjs check-abandoned --state "$RUNNER_TEMP/unfinished.json"
 
       - name: Send failure event to PostHog
         if: ${{ failure() }}

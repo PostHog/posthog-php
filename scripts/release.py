@@ -60,6 +60,10 @@ def archive(files):
     return output.getvalue()
 
 
+def release_notes(root, package, version):
+    return run("node", "scripts/release-state.cjs", "notes", "--package", package, "--version", version, cwd=root).decode()
+
+
 def prepare(root, output, repository, bump_script_sha256=None):
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("Expected owner/repository")
@@ -115,8 +119,7 @@ def prepare(root, output, repository, bump_script_sha256=None):
         composer["version"] = new
         composer["require"]["posthog/posthog-php"] = core_version
         write_json(work / PACKAGE / "composer.json", composer)
-        changelog = (work / CHANGELOG).read_text()
-        notes = changelog[changelog.index(f"## {new}\n"):].split("\n## ", 1)[0]
+        notes = release_notes(work, "posthog-laravel", new)
         run("git", "add", "--intent-to-add", str(CHANGELOG), ".changeset/ledger.yaml", cwd=work)
         tracked = run("git", "ls-files", "-z", "--", str(PACKAGE), cwd=work).decode().split("\0")
         files = {}
@@ -151,10 +154,7 @@ def prepare(root, output, repository, bump_script_sha256=None):
         (output / "release.patch").write_bytes(patch)
         (output / "package.tar.gz").write_bytes(payload)
         (output / "notes.md").write_text(notes + f"Source: {repository}@{source} ({PACKAGE})\n")
-        core_notes = ""
-        if core_changed:
-            changelog = (work / "CHANGELOG.md").read_text()
-            core_notes = changelog[changelog.index(f"## {core_version}\n"):].split("\n## ", 1)[0]
+        core_notes = release_notes(work, "posthog-php", core_version) if core_changed else ""
         (output / "core-notes.md").write_text(core_notes)
         write_json(output / "candidate.json", {
             "version": new, "core_version": core_version, "core_changed": core_changed,

@@ -36,8 +36,8 @@ Do not version the packages separately with filters: pnpm can propagate a core b
 
 Merging `.changeset/*.md` changes into `main` starts **Release**. Manual dispatch on `main` uses the same flow and requires pending intents, unless `resume_run_id` is given to complete a partially published run (see [Partial publication](#partial-publication)).
 
-1. A read-only job checks the complete dependency-aware plan. A stale trigger skips only if current `main` has no pending releases; otherwise it fails and asks for a new dispatch on current `main`.
-2. Read-only preparation clones the exact committed source, applies the single pnpm plan, verifies the core bump-script hash before executing it, and refreshes the core Composer lock only when core changes. It produces a shared version patch, package-specific notes, a deterministic Laravel archive, and a digest manifest. Local modifications, vendors, and secrets never enter the candidate.
+1. A read-only job checks that both versions on `main` were released (see [Unfinished releases](#unfinished-releases)), then checks the complete dependency-aware plan. A stale trigger skips only if current `main` has no pending releases; otherwise it fails and asks for a new dispatch on current `main`.
+2. Read-only preparation clones the exact committed source, applies the single pnpm plan, verifies the core bump-script hash before executing it, and refreshes the core Composer lock only when core changes. It produces a shared version patch, package-specific notes that include any untagged versions back to the package's last tag, a deterministic Laravel archive, and a digest manifest. Local modifications, vendors, and secrets never enter the candidate.
 3. A separate read-only job independently reproduces all candidate bytes, checks planned source/distribution refs are unused, and validates both versions, the exact dependency pin, and Composer metadata. Distribution dependency resolution uses the exact candidate core via a temporary path repository because a new core version is not published yet. The archive itself never contains that override. Test suites run in `php.yml` and `laravel.yml`, not in the release workflow.
 4. Slack approval notification precedes **one protected Release publishing job**. Its single environment approval covers the complete PHP-then-Laravel sequence. After approval, publishing rechecks source freshness, refs, and artifact digests, then creates **one atomic GitHub-signed source version commit** with `expectedHeadOid`. The existing PHP releaser GitHub App performs this commit. Publishing tokens are not passed to Composer steps, and package scripts, plugins, and git hooks do not run with those tokens.
 5. Core gets a GitHub release only if its version changed. Existing numeric PHP tags remain unchanged, for example `4.20.2`. Laravel-only releases do not republish core.
@@ -125,6 +125,15 @@ Cancelled runs with no jobs are ignored, including superseded queued runs and ma
 Job inspection retries transient GitHub API failures up to three times. If inspection still fails, the workflow logs the HTTP status or error type and posts a fallback alert with the overall run status and logs link. Error diagnostics stay in the run log, not in the Slack message.
 
 Alerts reply to the approval thread in the release approvals Slack channel. The release workflow preserves the thread timestamp in a run artifact for 30 days, independently of release approval. Failed-job reruns reuse the latest available thread from the same or an earlier attempt. If the timestamp is missing, invalid, or unavailable, the alert falls back to a new channel message. The workflow must be present on the default branch to run.
+
+### Unfinished releases
+
+**Release** stops before approval when the PHP or Laravel version on `main` has no source tag, so the next release can't bump past a version that never shipped. The Laravel source tag is created last, so a run that published PHP but not all of Laravel is reported as an unfinished `posthog-laravel`. The check also runs when no change intents are pending, so **Re-run all jobs** on a half-finished release fails. It does not run for a `resume_run_id` dispatch.
+
+1. Resume the failed run with `resume_run_id`, as described in [Partial publication](#partial-publication). **Re-run failed jobs** only helps if the run failed before the shared version commit.
+2. Re-run the blocked run, or dispatch **Release** if `main` has moved since.
+3. If the candidate artifact has expired, complete the missing publication manually, as described in [Partial publication](#partial-publication).
+4. Only if the version can't be published, abandon it: merge an intent that bumps every unfinished package, then run `gh workflow run release.yml --ref main -f allow_untagged=true`. A `posthog-php` intent bumps both packages. The next version's notes include the abandoned version's changes.
 
 ### Partial publication
 
