@@ -389,8 +389,8 @@ class FeatureFlagEvaluationsTest extends TestCase
         $this->assertSame('page_view', $event['event']);
         $this->assertTrue($event['properties']['$feature/simple-test']);
         $this->assertSame('variant-value', $event['properties']['$feature/multivariate-test']);
-        $this->assertContains('simple-test', $event['properties']['$active_feature_flags']);
-        $this->assertNotContains('having_fun', $event['properties']['$active_feature_flags']);
+        $this->assertArrayNotHasKey('$active_feature_flags', $event['properties']);
+        $this->assertArrayNotHasKey('$feature_flag_payloads', $event['properties']);
 
         // Capture only added one /batch/ call; no extra /flags/ request.
         $newCalls = array_slice($this->http_client->calls, $callsBefore);
@@ -913,8 +913,95 @@ class FeatureFlagEvaluationsTest extends TestCase
 
         // Only the snapshot's single flag is attached; send_feature_flags would have produced more.
         $this->assertTrue($properties['$feature/flag-a']);
-        $this->assertSame(['flag-a'], $properties['$active_feature_flags']);
+        $this->assertArrayNotHasKey('$active_feature_flags', $properties);
         $this->assertSame(0, $this->flagsRequestCount());
+    }
+
+    public function testCaptureFlagsAttachesFeaturePropertiesButNoDroppedProperties(): void
+    {
+        $this->makeClient();
+        $host = new FakeFlagEvaluationsHost();
+        $snapshot = new FeatureFlagEvaluations(
+            'user-1',
+            [
+                'checkout' => $this->makeRecord('checkout', true, 'blue', ['cta' => 'Try now']),
+                'legacy-ui' => $this->makeRecord('legacy-ui', true, ''),
+                'disabled-flag' => $this->makeRecord('disabled-flag', false),
+            ],
+            [],
+            $host,
+        );
+
+        PostHog::capture([
+            'distinctId' => 'user-1',
+            'event' => 'Signed Up',
+            'flags' => $snapshot,
+        ]);
+        PostHog::flush();
+
+        $batches = $this->batchRequests();
+        $this->assertCount(1, $batches);
+        $properties = $batches[0]['batch'][0]['properties'];
+
+        $this->assertSame('blue', $properties['$feature/checkout']);
+        $this->assertSame('', $properties['$feature/legacy-ui']);
+        $this->assertFalse($properties['$feature/disabled-flag']);
+        $this->assertArrayNotHasKey('$active_feature_flags', $properties);
+        $this->assertArrayNotHasKey('$feature_flag_payloads', $properties);
+        $this->assertSame(['cta' => 'Try now'], $snapshot->getFlagPayload('checkout'));
+    }
+
+    public function testCaptureFlagsKeepsCallerSuppliedActiveFeatureFlags(): void
+    {
+        $this->makeClient();
+        $host = new FakeFlagEvaluationsHost();
+        $snapshot = new FeatureFlagEvaluations(
+            'user-1',
+            ['flag-a' => $this->makeRecord('flag-a', true)],
+            [],
+            $host,
+        );
+
+        PostHog::capture([
+            'distinctId' => 'user-1',
+            'event' => 'page_view',
+            'flags' => $snapshot,
+            'properties' => ['$active_feature_flags' => ['custom']],
+        ]);
+        PostHog::flush();
+
+        $batches = $this->batchRequests();
+        $this->assertCount(1, $batches);
+        $properties = $batches[0]['batch'][0]['properties'];
+
+        $this->assertTrue($properties['$feature/flag-a']);
+        $this->assertSame(['custom'], $properties['$active_feature_flags']);
+    }
+
+    public function testGetEventPropertiesReturnsOnlyFeatureProperties(): void
+    {
+        $host = new FakeFlagEvaluationsHost();
+        $empty = new FeatureFlagEvaluations('user-1', [], [], $host);
+        $this->assertSame([], $empty->getEventProperties());
+
+        $populated = new FeatureFlagEvaluations(
+            'user-1',
+            [
+                'checkout' => $this->makeRecord('checkout', true, 'blue', ['cta' => 'Try now']),
+                'legacy-ui' => $this->makeRecord('legacy-ui', true, ''),
+                'disabled-flag' => $this->makeRecord('disabled-flag', false),
+            ],
+            [],
+            $host,
+        );
+        $this->assertSame(
+            [
+                '$feature/checkout' => 'blue',
+                '$feature/legacy-ui' => '',
+                '$feature/disabled-flag' => false,
+            ],
+            $populated->getEventProperties(),
+        );
     }
 
     public function testFlagsArgumentNotSerializedIntoEventPayload(): void

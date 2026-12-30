@@ -671,11 +671,6 @@ class Client implements FeatureFlagEvaluationsHost
                 foreach ($flags as $flagKey => $flagValue) {
                     $extraProperties[sprintf('$feature/%s', $flagKey)] = $flagValue;
                 }
-                // Add all feature flag keys that aren't false to $active_feature_flags
-                // decide v2 does this automatically, but we need it for when we upgrade to v3
-                $extraProperties['$active_feature_flags'] = array_keys(array_filter($flags, function ($flagValue) {
-                    return $flagValue !== false;
-                }));
 
                 $message["properties"] = array_merge($extraProperties, $message["properties"]);
             }

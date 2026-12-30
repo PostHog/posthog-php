@@ -165,22 +165,16 @@ class FeatureFlagEvaluations
 
     /**
      * Properties to merge onto a captured event when it carries this snapshot. Adds $feature/<key>
-     * for every flag and a sorted $active_feature_flags list for enabled flags.
+     * for every flag.
      *
      * @return array<string, mixed>
      */
     public function getEventProperties(): array
     {
         $properties = [];
-        $active = [];
         foreach ($this->flags as $key => $record) {
             $properties['$feature/' . $key] = $record->getValue();
-            if ($record->enabled) {
-                $active[] = $key;
-            }
         }
-        sort($active);
-        $properties['$active_feature_flags'] = $active;
 
         return $properties;
     }
