@@ -208,7 +208,7 @@ class ExceptionCapture
 
             if (!$handled && $errno === E_USER_ERROR) {
                 self::rememberFatalError($errno, $message, $file, $line);
-                self::flushSafely();
+                self::flushBeforeFatalError();
             }
         }
 
@@ -546,6 +546,14 @@ class ExceptionCapture
         } catch (\Throwable $flushError) {
             // Ignore flush failures during auto-capture.
         }
+    }
+
+    /**
+     * error_get_last() does not report the error yet, so QueueConsumer looks for this call instead.
+     */
+    private static function flushBeforeFatalError(): void
+    {
+        self::flushSafely();
     }
 
     private static function isDuplicateFatalError(

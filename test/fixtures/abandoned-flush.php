@@ -46,13 +46,17 @@ $httpClient = new class ($mode) extends HttpClient {
     }
 };
 
+if ('suspend-user-error' === $mode) {
+    // Replaces the error that error_get_last() reports to the shutdown handler of the client.
+    register_shutdown_function(static fn () => @file_get_contents(__DIR__ . '/missing'));
+}
 $client = new Client('test-key', [
     'batch_size' => 100,
     'flush_interval_seconds' => 3600,
     'error_tracking' => ['enabled' => true],
 ], $httpClient, null, false);
 $client->capture(['event' => 'first', 'distinctId' => 'user']);
-if (str_ends_with($mode, 'user-error')) {
+if ('user-error' === $mode) {
     register_shutdown_function(static fn () => $client->flush());
 }
 if (str_starts_with($mode, 'suspend')) {

@@ -167,9 +167,8 @@ abstract class QueueConsumer extends Consumer
             return false;
         }
 
-        $fatalErrors = [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR];
-        if (in_array(error_get_last()['type'] ?? null, $fatalErrors, true)) {
-            // A fatal error ended every flush, without running `finally` and maybe without freeing $claim.
+        if ($this->fatalErrorRaised()) {
+            // It ends every flush, without running `finally` and maybe without freeing $claim.
             $this->claims = new WeakMap();
         }
 
@@ -352,6 +351,29 @@ abstract class QueueConsumer extends Consumer
                 ($frame['object'] ?? null) === $this
                 && ($frame['class'] ?? null) === self::class // A subclass may wrap flush()
                 && $frame['function'] === 'flush'
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function fatalErrorRaised(): bool
+    {
+        $fatalErrors = [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR];
+        if (in_array(error_get_last()['type'] ?? null, $fatalErrors, true)) {
+            return true;
+        }
+
+        if (count($this->claims) === 0) {
+            return false;
+        }
+
+        foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+            if (
+                ($frame['class'] ?? null) === ExceptionCapture::class
+                && $frame['function'] === 'flushBeforeFatalError'
             ) {
                 return true;
             }

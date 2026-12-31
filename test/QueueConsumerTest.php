@@ -881,7 +881,7 @@ class QueueConsumerTest extends TestCase
             'fatal error during a send' => ['fatal', ['first', 'first,$exception']],
             'fatal error that frees nothing' => ['fatal-in-place', ['first', 'first,$exception']],
             'fatal user error during a send' => ['user-error', ['first', 'first,$exception']],
-            'fatal user error while suspended' => ['suspend-user-error', ['first', 'first']],
+            'fatal user error while suspended' => ['suspend-user-error', ['first', 'first,$exception']],
         ];
     }
 
@@ -892,15 +892,12 @@ class QueueConsumerTest extends TestCase
     ): void {
         $output = [];
         exec(
-            escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/fixtures/abandoned-flush.php') . ' '
-                . $mode . ' 2>/dev/null',
+            escapeshellarg(PHP_BINARY) . ' -d display_errors=0 '
+                . escapeshellarg(__DIR__ . '/fixtures/abandoned-flush.php') . ' ' . $mode . ' 2>/dev/null',
             $output
         );
 
-        $this->assertSame($expectedBatches, array_values(array_filter(
-            $output,
-            static fn (string $line): bool => str_starts_with($line, 'first')
-        )));
+        $this->assertSame($expectedBatches, $output);
     }
 
     private function reentrantHttpClient(Closure $duringSend, int $status): HttpClient
